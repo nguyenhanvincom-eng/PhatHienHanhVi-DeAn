@@ -2,7 +2,7 @@
 
 Đề án: phát hiện và cảnh báo 3 hành vi trong phòng làm việc từ camera — **dùng điện thoại**, **rời vị trí**, **tụ tập (từ 3 người trở lên)** — bằng YOLO, huấn luyện trên Google Colab.
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/nguyenhanvincom-eng/PhatHienHanhVi-DeAn/blob/main/PhatHienHanhVi_Colab.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/nguyenhanvincom-eng/PhatHienHanhVi-DeAn/blob/main/PhatHienHanhVi_Final.ipynb)
 
 ## Chạy thử (khoảng 15–20 phút)
 
@@ -10,7 +10,7 @@
 2. **Runtime → Change runtime type → T4 GPU → Save**.
 3. **Runtime → Run all.** Khi Colab báo *"This notebook was not authored by Google"*, bấm **Run anyway**.
 
-Không cần tài khoản GitHub hay API key. Khi không có token, notebook tự tải ảnh, nhãn và **model đã huấn luyện** từ kho dữ liệu công khai [office-phone-usage-dataset](https://github.com/nguyenhanvincom-eng/office-phone-usage-dataset), **không huấn luyện lại**. Muốn huấn luyện lại từ đầu, đặt `DUNG_MODEL_TREN_KHO = False` ở Bước 2 (thêm khoảng 1–1,5 giờ GPU).
+Không cần tài khoản GitHub, token hay API key. Notebook tự tải ảnh, nhãn và **model đã huấn luyện** từ kho dữ liệu công khai [office-phone-usage-dataset](https://github.com/nguyenhanvincom-eng/office-phone-usage-dataset), **không huấn luyện lại**. Muốn huấn luyện lại từ đầu, đặt `DUNG_MODEL_TREN_KHO = False` ở Bước 6 (thêm khoảng 1–1,5 giờ GPU).
 
 Kết quả chính cần xem:
 - **Bước 7**: Precision, Recall, F1 của model điện thoại so với YOLO gốc.
@@ -35,7 +35,8 @@ Cảnh báo khi hành vi kéo dài quá `NGUONG_GIAY` (0 = chỉ phát hiện, 6
 
 ## Tệp trong kho
 
-- `PhatHienHanhVi_Colab.ipynb` — notebook Colab 12 bước, mỗi bước có giải thích "Code làm gì và tại sao" và "Insight".
+- `PhatHienHanhVi_Final.ipynb` — **notebook chính để chạy**: 12 bước, mỗi bước có giải thích "Code làm gì và tại sao" và "Insight". Tải dữ liệu và model có sẵn từ kho dữ liệu, không tạo ảnh.
+- `PhatHienHanhVi_Colab.ipynb` — notebook tạo dữ liệu (V3): tạo ảnh AI, gán nhãn tự động, huấn luyện rồi đẩy lên kho dữ liệu. Chỉ chủ kho dùng (cần token GitHub).
 - `hanhvi.py` — logic 3 hành vi, chủ ghế, vẽ màn hình giám sát (dùng chung cho Colab và máy chạy camera).
 - `chay_camera.py` — chạy trực tiếp từ webcam/camera IP trên máy cấu hình yếu:
   `python chay_camera.py --model nguoi.onnx --model-phone phone.onnx --source 0 --ban ban.json --nguong 600`
