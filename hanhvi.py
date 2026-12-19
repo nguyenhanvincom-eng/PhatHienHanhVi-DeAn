@@ -56,9 +56,29 @@ def ty_le_trong_ban(person_box, ban_box):
     return w * h / max(1e-6, (ax2 - ax1) * (ay2 - ay1))
 
 
+def ghep_ban_nguoi(ds_ban, boxes):
+    """Ghep moi ban voi 1 nguoi va moi nguoi voi 1 ban (vung ban chong nhau thi 1 nguoi khong bi tinh 2 ban).
+    Uu tien cap trung khop nhat (IoU); chi xet nguoi co >= 30% box nam trong vung ban. Tra ve {ten_ban: so thu tu nguoi}."""
+    cap = []
+    for ten, ban in ds_ban.items():
+        s_ban = (ban[2] - ban[0]) * (ban[3] - ban[1])
+        for i, b in enumerate(boxes):
+            tl = ty_le_trong_ban(b, ban)
+            if tl >= 0.3:
+                s = (b[2] - b[0]) * (b[3] - b[1])
+                cap.append((tl * s / max(1e-6, s + s_ban - tl * s), ten, i))
+    ghep, da_dung = {}, set()
+    for _, ten, i in sorted(cap, key=lambda c: -c[0]):
+        if ten not in ghep and i not in da_dung:
+            ghep[ten] = i
+            da_dung.add(i)
+    return ghep
+
+
 def tim_nhom(person_boxes, he_so_gan=1.0):
     """Gom nguoi thanh nhom: 2 nguoi 'gan' khi khoang cach tam < he_so_gan * chieu cao box trung binh.
-    Dung chieu cao box lam thuoc do de khong phu thuoc do phan giai/khoang cach camera."""
+    Dung chieu cao box lam thuoc do de khong phu thuoc do phan giai/khoang cach camera.
+    2 nguoi co chieu cao box chenh tren 2 lan (nguoi dung gan, nguoi o xa camera) -> khong tinh la gan."""
     n = len(person_boxes)
     cha = list(range(n))
 
@@ -73,7 +93,7 @@ def tim_nhom(person_boxes, he_so_gan=1.0):
             (xi, yi), (xj, yj) = tam(person_boxes[i]), tam(person_boxes[j])
             hi = person_boxes[i][3] - person_boxes[i][1]
             hj = person_boxes[j][3] - person_boxes[j][1]
-            if math.hypot(xi - xj, yi - yj) < he_so_gan * (hi + hj) / 2:
+            if min(hi, hj) >= 0.5 * max(hi, hj) and math.hypot(xi - xj, yi - yj) < he_so_gan * (hi + hj) / 2:
                 cha[goc(i)] = goc(j)
 
     nhom = {}
@@ -83,7 +103,8 @@ def tim_nhom(person_boxes, he_so_gan=1.0):
 
 
 class GiamSatHanhVi:
-    def __init__(self, ds_ban, nguong_giay=3.0, nguoi_tu_tap=3, he_so_gan=1.0, an_han_giay=2.0, giay_nhan_chu=3.0):
+    def __init__(self, ds_ban, nguong_giay=3.0, nguoi_tu_tap=3, he_so_gan=1.0, an_han_giay=2.0, giay_nhan_chu=3.0,
+                 he_so_qua_gan=0.7):
         # ds_ban: dict ten_ban -> (x1, y1, x2, y2) theo pixel cua khung hinh camera (moi ban = 1 ID co dinh)
         # nguong_giay = 0: bao do ngay khi phat hien (chi phat hien); 600: canh bao sau 10 phut
         # giay_nhan_chu: ngoi lien tuc bao lau thi duoc nhan la "chu ghe"
@@ -91,6 +112,7 @@ class GiamSatHanhVi:
         self.nguong = nguong_giay
         self.nguoi_tu_tap = nguoi_tu_tap
         self.he_so_gan = he_so_gan
+        self.he_so_qua_gan = he_so_qua_gan                    # < 0,7 lan chieu cao nguoi: qua gan nhau
         self.an_han = an_han_giay
         self.giay_nhan_chu = giay_nhan_chu
         self.chu_ghe = {ten: None for ten in ds_ban}          # ten_ban -> track_id cua chu ghe
@@ -110,16 +132,23 @@ class GiamSatHanhVi:
 
         # Tu tap: tinh truoc de biet chu ghe vang mat co dang o trong nhom nao khong
         boxes = [pbox for _, pbox in persons]
-        nhom_lon = [g for g in tim_nhom(boxes, self.he_so_gan) if len(g) >= self.nguoi_tu_tap]
+        # Nguoi dang ngoi dung ban (moi ban 1 nguoi, moi nguoi 1 ban)
+        ban_nguoi = ghep_ban_nguoi(self.ds_ban, boxes)
+        ngoi_ban = set(ban_nguoi.values())
+        # (a) Dung quanh ban: nhom >= 3 nguoi gan nhau, trong do >= 2 nguoi KHONG ngoi ban minh
+        nhom_lon = [g for g in tim_nhom(boxes, self.he_so_gan)
+                    if len(g) >= self.nguoi_tu_tap and sum(i not in ngoi_ban for i in g) >= 2]
+        # (b) Qua gan nhau: nhom >= 3 nguoi sat nhau, ke ca dang ngoi
+        da_co = {i for g in nhom_lon for i in g}
+        nhom_lon += [g for g in tim_nhom(boxes, self.he_so_qua_gan)
+                     if len(g) >= self.nguoi_tu_tap and not da_co & set(g)]
         kq["nhom_tu_tap"] = [[persons[i][0] for i in g] for g in nhom_lon]
         trong_nhom = {tid for g in kq["nhom_tu_tap"] for tid in g}
 
         # 1 + 2. Trang thai tung ban (ID co dinh): WORKING / PHONE USAGE / ABSENT / GATHERING
         o_ban = set()
-        for ten, bbox in self.ds_ban.items():
-            ung_vien = [(ty_le_trong_ban(pbox, bbox), tid, pbox) for tid, pbox in persons]
-            ung_vien = [u for u in ung_vien if u[0] >= 0.3]
-            _, tid, pbox = max(ung_vien, key=lambda u: u[0]) if ung_vien else (0, None, None)
+        for ten in self.ds_ban:
+            tid, pbox = persons[ban_nguoi[ten]] if ten in ban_nguoi else (None, None)
             if tid is not None:
                 o_ban.add(tid)
 

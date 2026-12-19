@@ -24,7 +24,7 @@ Chỉ muốn thử video: mở [PhatHienHanhVi_TestVideo.ipynb](https://colab.re
 |---|---|
 | Dùng điện thoại | Tầng 1: YOLO11 tìm người (BoT-SORT có nhận dạng ngoại hình để giữ ID) → Tầng 2: cắt từng người, model YOLO11s đã huấn luyện tìm điện thoại trong ảnh cắt |
 | Rời vị trí | Mỗi bàn là một ID cố định; ai ngồi đủ 3 giây là "chủ ghế"; chủ ghế vắng → `ABSENT`, tính thời gian |
-| Tụ tập | Nhóm từ 3 người đứng gần nhau (khoảng cách < 1 lần chiều cao người); chủ ghế đang trong nhóm → ghế hiện `GATHERING` |
+| Tụ tập | Nhóm từ 3 người: đứng quanh bàn một người (cách nhau < 1 lần chiều cao người, ít nhất 2 người không ngồi bàn mình) hoặc quá gần nhau (< 0,7 lần); ngồi làm việc ở bàn cạnh nhau không tính; chủ ghế đang trong nhóm → ghế hiện `GATHERING` |
 
 Cảnh báo khi hành vi kéo dài quá `NGUONG_GIAY` (0 = chỉ phát hiện, 600 = 10 phút).
 
