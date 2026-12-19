@@ -6,6 +6,7 @@
 # 3. Tu tap           : nhom >= NGUOI_TU_TAP nguoi dung gan nhau -> tinh gio cho ca phong
 
 import math
+from collections import deque
 
 
 class BoDem:
@@ -104,7 +105,7 @@ def tim_nhom(person_boxes, he_so_gan=1.0):
 
 class GiamSatHanhVi:
     def __init__(self, ds_ban, nguong_giay=3.0, nguoi_tu_tap=3, he_so_gan=1.0, an_han_giay=2.0, giay_nhan_chu=3.0,
-                 he_so_qua_gan=0.7):
+                 he_so_qua_gan=0.7, ty_le_phone=0.5):
         # ds_ban: dict ten_ban -> (x1, y1, x2, y2) theo pixel cua khung hinh camera (moi ban = 1 ID co dinh)
         # nguong_giay = 0: bao do ngay khi phat hien (chi phat hien); 600: canh bao sau 10 phut
         # giay_nhan_chu: ngoi lien tuc bao lau thi duoc nhan la "chu ghe"
@@ -117,10 +118,26 @@ class GiamSatHanhVi:
         self.giay_nhan_chu = giay_nhan_chu
         self.chu_ghe = {ten: None for ten in ds_ban}          # ten_ban -> track_id cua chu ghe
         self.dang_ngoi = {ten: (None, 0.0) for ten in ds_ban}  # ten_ban -> (track_id dang ngoi, ngoi tu luc nao)
+        # Chi tinh la dung dien thoai khi thay dien thoai o >= 50% so khung trong 2 giay gan nhat (bo lan nhan nham chop tat)
+        self.ty_le_phone = ty_le_phone
+        self.ls_phone = {}                                    # track_id -> deque (t, co thay dien thoai)
         self.dem_phone = {}                                   # track_id -> BoDem (nguoi KHONG ngoi ban)
         self.dem_ban = {ten: BoDem(nguong_giay, an_han_giay) for ten in ds_ban}       # chu ghe vang mat
         self.dem_phone_ban = {ten: BoDem(nguong_giay, an_han_giay) for ten in ds_ban}
         self.dem_tu_tap = BoDem(nguong_giay, an_han_giay)
+
+    def loc_chop_tat(self, t, thay, dang_thay):
+        """Giu lai nguoi thay dien thoai lien tuc: da theo doi >= 1 giay va >= ty_le_phone so khung trong 2 giay co dien thoai."""
+        giu = set()
+        for tid in dang_thay:
+            q = self.ls_phone.setdefault(tid, deque())
+            q.append((t, tid in thay))
+            while len(q) > 2 and t - q[0][0] > 2.0:
+                q.popleft()
+            if t - q[0][0] >= 1.0 and sum(co for _, co in q) >= self.ty_le_phone * len(q):
+                giu.add(tid)
+        self.ls_phone = {k: q for k, q in self.ls_phone.items() if t - q[-1][0] <= 2.0}
+        return giu
 
     def cap_nhat(self, t, persons, phones):
         """t: giay; persons: list (track_id, box); phones: list box.
@@ -129,6 +146,7 @@ class GiamSatHanhVi:
               "nhom_tu_tap": [], "tu_tap_giay": 0.0, "tu_tap_canh_bao": False, "canh_bao": []}
         dang_dung = {tid for tid, pbox in persons if any(phone_thuoc_nguoi(ph, pbox) for ph in phones)}
         dang_thay = {tid for tid, _ in persons}
+        dang_dung = self.loc_chop_tat(t, dang_dung, dang_thay)
 
         # Tu tap: tinh truoc de biet chu ghe vang mat co dang o trong nhom nao khong
         boxes = [pbox for _, pbox in persons]
@@ -239,9 +257,22 @@ def tach_ket_qua(r):
             phones.append(tuple(box))
     return persons, phones
 
-def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.3, mo_rong=0.1):
+VAT_DE_NHAM = ("laptop", "keyboard", "book")
+
+
+def bo_vat_de_nham(model_vat, frame, phones):
+    """Hoi lai YOLO goc (COCO): 'dien thoai' nam > 60% trong laptop / ban phim / sach vo -> nhan nham, bo.
+    phones: [(box, do tin cay)]. Dien thoai cam truoc laptop van giu neu model rat chac (>= 0.7)."""
+    r = model_vat.predict(frame, conf=0.25, verbose=False)[0]
+    vat = [(r.names[int(c)].lower(), b) for b, c in zip(r.boxes.xyxy.cpu().numpy().tolist(), r.boxes.cls.cpu().numpy().tolist())]
+    return [(p, cf) for p, cf in phones
+            if not any(ten in VAT_DE_NHAM and (ten == "book" or cf < 0.7) and ty_le_trong_ban(p, b) > 0.6 for ten, b in vat)]
+
+
+def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_rong=0.1, model_vat=None):
     """Tang 2 (V2): cat rieng tung nguoi, tim dien thoai trong anh cat, tra ve box theo toa do khung hinh goc.
-    Dien thoai nho tren camera xa duoc phong to len theo anh cat -> de phat hien hon."""
+    Dien thoai nho tren camera xa duoc phong to len theo anh cat -> de phat hien hon.
+    model_vat: YOLO goc de loai vat de nham (chi chay khi co nghi ngo dien thoai nen nhe)."""""
     H, W = frame.shape[:2]
     crops, goc = [], []
     for _, (x1, y1, x2, y2) in persons:
@@ -254,10 +285,13 @@ def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.3, mo_r
     if not crops:
         return phones
     for r, (a, b) in zip(model_phone.predict(crops, imgsz=imgsz, conf=conf, verbose=False), goc):
-        for box, c in zip(r.boxes.xyxy.cpu().numpy().astype(int).tolist(), r.boxes.cls.cpu().numpy().astype(int).tolist()):
+        for box, c, cf in zip(r.boxes.xyxy.cpu().numpy().astype(int).tolist(), r.boxes.cls.cpu().numpy().astype(int).tolist(),
+                              r.boxes.conf.cpu().numpy().tolist()):
             if r.names[c].lower() in TEN_PHONE:
-                phones.append((box[0] + a, box[1] + b, box[2] + a, box[3] + b))
-    return phones
+                phones.append(((box[0] + a, box[1] + b, box[2] + a, box[3] + b), cf))
+    if phones and model_vat is not None:
+        phones = bo_vat_de_nham(model_vat, frame, phones)
+    return [box for box, _ in phones]
 
 
 def ve_len_khung(frame, persons, phones, kq, ds_ban, nguoi_tu_tap=3):
