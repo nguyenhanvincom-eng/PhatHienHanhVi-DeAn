@@ -14,7 +14,9 @@ Không cần tài khoản GitHub, token hay API key. Notebook tự tải ảnh, 
 
 Kết quả chính cần xem:
 - **Bước 7**: Precision, Recall, F1 của model điện thoại so với YOLO gốc.
-- **Bước 11**: video kết quả và thời điểm phát hiện từng hành vi.
+- **Bước 10**: chọn video → bảng kết quả 3 hành vi, video đã vẽ khung (tự tải `.mp4` về máy).
+
+Chỉ muốn thử video: mở [PhatHienHanhVi_TestVideo.ipynb](https://colab.research.google.com/github/nguyenhanvincom-eng/PhatHienHanhVi-DeAn/blob/main/PhatHienHanhVi_TestVideo.ipynb), không tải dữ liệu, không huấn luyện.
 
 ## Cách hoạt động
 
@@ -35,7 +37,8 @@ Cảnh báo khi hành vi kéo dài quá `NGUONG_GIAY` (0 = chỉ phát hiện, 6
 
 ## Tệp trong kho
 
-- `PhatHienHanhVi_Final.ipynb` — **notebook chính để chạy**: 12 bước, mỗi bước có giải thích "Code làm gì và tại sao" và "Insight". Tải dữ liệu và model có sẵn từ kho dữ liệu, không tạo ảnh.
+- `PhatHienHanhVi_Final.ipynb` — **notebook chính để chạy**: 10 bước, mỗi bước có giải thích "Code làm gì và tại sao" và "Insight". Tải dữ liệu và model có sẵn từ kho dữ liệu, không tạo ảnh.
+- `PhatHienHanhVi_TestVideo.ipynb` — thử nhanh: đưa video vào, nhận kết quả 3 hành vi (dùng model đã huấn luyện trên kho dữ liệu).
 - `PhatHienHanhVi_Colab.ipynb` — notebook tạo dữ liệu (V3): tạo ảnh AI, gán nhãn tự động, huấn luyện rồi đẩy lên kho dữ liệu. Chỉ chủ kho dùng (cần token GitHub).
 - `hanhvi.py` — logic 3 hành vi, chủ ghế, vẽ màn hình giám sát (dùng chung cho Colab và máy chạy camera).
 - `chay_camera.py` — chạy trực tiếp từ webcam/camera IP trên máy cấu hình yếu:
