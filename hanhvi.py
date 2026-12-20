@@ -129,6 +129,7 @@ class GiamSatHanhVi:
         self.camera_dong = False                              # camera di chuyen nhieu -> khong danh gia roi vi tri
         self.ngoai_khung = set()                              # ten cac ban camera khong con thay (BamBan cap nhat)
         self.chu_ban_dau = dict(chu_ban_dau or {})
+        self.nhom_truoc = (-1e9, set())                       # (t, track_id) cua nhom tu tap thay gan nhat
         self.phone_truoc = []                                 # [(t, box dien thoai, track_id nguoi giu)]
         self.nguong = nguong_giay
         self.nguoi_tu_tap = nguoi_tu_tap
@@ -214,7 +215,7 @@ class GiamSatHanhVi:
         # Tu tap: tinh truoc de biet chu ghe vang mat co dang o trong nhom nao khong
         boxes = [pbox for _, pbox in persons]
         # Nguoi dang ngoi dung ban (moi ban 1 nguoi, moi nguoi 1 ban)
-        ban_nguoi = ghep_ban_nguoi(self.ds_ban, boxes)
+        ban_nguoi = ghep_ban_nguoi({t: b for t, b in self.ds_ban.items() if t not in self.ngoai_khung}, boxes)
         ngoi_ban = set(ban_nguoi.values())
         # (a) Dung quanh ban: nhom >= 3 nguoi gan nhau, trong do >= 2 nguoi KHONG ngoi ban minh
         nhom_lon = [g for g in tim_nhom(boxes, self.he_so_gan)
@@ -223,6 +224,13 @@ class GiamSatHanhVi:
         da_co = {i for g in nhom_lon for i in g}
         nhom_lon += [g for g in tim_nhom(boxes, self.he_so_qua_gan)
                      if len(g) >= self.nguoi_tu_tap and not da_co & set(g)]
+        # Nhom vua thay bi dut quang (co nguoi bi che khuat nua than): ca nhom con trong hinh thi giu them toi da an_han giay
+        if nhom_lon:
+            self.nhom_truoc = (t, {persons[i][0] for i in max(nhom_lon, key=len)})
+        elif t - self.nhom_truoc[0] <= self.an_han:
+            con = [i for i, (tid, _) in enumerate(persons) if tid in self.nhom_truoc[1]]
+            if len(con) >= self.nguoi_tu_tap:
+                nhom_lon = [con]
         kq["nhom_tu_tap"] = [[persons[i][0] for i in g] for g in nhom_lon]
         trong_nhom = {tid for g in kq["nhom_tu_tap"] for tid in g}
 
@@ -355,12 +363,13 @@ def tao_ban_tu_dong(cac_khung, model_nguoi, model_vat, conf=0.35):
 
 class BamBan:
     """Camera bi xe dich / quay: cho vung ban chay theo nen (bo qua vung co nguoi). Camera dung yen thi vung ban giu nguyen.
-    Camera di vong quanh / tien vao (dich > 15% be ngang VA vat gan, vat xa troi khac nhau > 5%): khong the biet ban o dau nua
+    Camera di vong quanh / tien vao (dich > 15% be ngang VA vat gan, vat xa troi khac nhau > 5% trong 5 giay): khong the biet ban o dau nua
     -> gs.camera_dong = True, dung ket luan roi vi tri (dien thoai va tu tap van chay)."""
 
     def __init__(self, gs, rong=480):
         self.gs, self.rong, self.truoc, self.nguoi_truoc, self.luc = gs, rong, None, [], None
-        self.tong, self.lech = None, 0.0                      # chuyen dong cong don; do troi khac nhau cong don (phan be ngang)
+        self.tong, self.lech = None, 0.0                      # chuyen dong cong don; do troi khac nhau trong 5 giay gan nhat (phan be ngang)
+        self.cac_lech = []                                    # [(t, do troi khac nhau)]; khong cong don ca video: video dai se vuot nguong vi nhieu
         self.ban = {t: [float(v) for v in b] for t, b in gs.ds_ban.items()}
 
     def cap_nhat(self, t, frame, persons):
@@ -391,7 +400,8 @@ class BamBan:
             return
         du = b - (a @ M[:, :2].T + M[:, 2])
         h, w = xam.shape
-        self.lech += np.percentile(np.linalg.norm(du - np.median(du, axis=0), axis=1), 75) / w
+        self.cac_lech = [x for x in self.cac_lech if t - x[0] < 5] + [(t, np.percentile(np.linalg.norm(du - np.median(du, axis=0), axis=1), 75) / w)]
+        self.lech = sum(x[1] for x in self.cac_lech)
         M3 = np.vstack([M, [0, 0, 1]])
         self.tong = M3 if self.tong is None else M3 @ self.tong
         giua = np.array([w / 2, h / 2, 1])
@@ -412,6 +422,26 @@ class BamBan:
             thay = max(0, min(W, x2) - max(0, x1)) * max(0, min(H, y2) - max(0, y1))
             (self.gs.ngoai_khung.discard if thay >= 0.4 * max(1, (x2 - x1) * (y2 - y1)) else self.gs.ngoai_khung.add)(ten)
         self.gs.ds_ban = {t: tuple(int(round(v)) for v in q) for t, q in self.ban.items()}
+
+
+def camera_di_chuyen(video, model):
+    """Xem truoc ca video; model (YOLO) tim nguoi de che di, khoi nham nguoi di lai thanh camera di chuyen. True neu camera di vong quanh / di chuyen nhieu -> khong xac dinh duoc vi tri ban."""
+    import cv2
+    gs = GiamSatHanhVi({})
+    bam = BamBan(gs)
+    cap = cv2.VideoCapture(video)
+    fps, i = cap.get(cv2.CAP_PROP_FPS) or 15, 0
+    buoc = max(1, round(fps / 6))
+    while not gs.camera_dong and cap.grab():
+        if i % buoc == 0:
+            f = cap.retrieve()[1]
+            k = min(1, 640 / max(f.shape[:2]))
+            f = cv2.resize(f, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+            r = model(f, classes=[0], conf=0.25, imgsz=480, verbose=False)[0]
+            bam.cap_nhat(i / fps, f, [(None, b) for b in r.boxes.xyxy.cpu().numpy().astype(int).tolist()])
+        i += 1
+    cap.release()
+    return gs.camera_dong
 
 
 # ---------------- Doc ket qua YOLO va ve len khung hinh ----------------
@@ -479,35 +509,39 @@ def chon_phone(cua_minh, cua_goc, vat, persons, conf=0.5):
     return giu
 
 
-def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_rong=0.1, model_vat=None):
+def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_rong=0.1, model_vat=None, khung_net=None, imgsz_vat=None):
     """Tang 2: cat rieng tung nguoi, tim dien thoai trong anh cat, tra ve box theo toa do khung hinh goc.
     Dien thoai nho tren camera xa duoc phong to len theo anh cat -> de phat hien hon.
     model_vat: YOLO goc (yolo11s) chay tren cung anh cat de 2 model cung quyet dinh (xem chon_phone).
+    khung_net: cung khung hinh nhung do phan giai cao hon -> cat nguoi tu day, nguoi ngoi xa van ro dien thoai.
+    imgsz_vat: co anh cho YOLO goc (mac dinh = imgsz; 640 nhin ro hon nhung cham hon).
     model_phone = None: chi dung YOLO goc. Khong co model_vat: chi dung model tu train, nguong conf."""
     H, W = frame.shape[:2]
+    net = frame if khung_net is None else khung_net
+    q = net.shape[1] / W
     crops, goc = [], []
     for _, (x1, y1, x2, y2) in persons:
         dx, dy = int((x2 - x1) * mo_rong), int((y2 - y1) * mo_rong)
         a, b, c, d = max(0, x1 - dx), max(0, y1 - dy), min(W, x2 + dx), min(H, y2 + dy)
         if c - a >= 8 and d - b >= 8:
-            crops.append(frame[b:d, a:c])
+            crops.append(net[int(b * q):int(d * q), int(a * q):int(c * q)])
             goc.append((a, b))
     if not crops:
         return []
 
-    def chay(model, nguong):
+    def chay(model, nguong, imgsz):
         ds = []
         for r, (a, b) in zip(model.predict(crops, imgsz=imgsz, conf=nguong, verbose=False), goc):
-            for box, c, cf in zip(r.boxes.xyxy.cpu().numpy().astype(int).tolist(), r.boxes.cls.cpu().numpy().astype(int).tolist(),
+            for box, c, cf in zip((r.boxes.xyxy.cpu().numpy() / q).round().astype(int).tolist(), r.boxes.cls.cpu().numpy().astype(int).tolist(),
                                   r.boxes.conf.cpu().numpy().tolist()):
                 ds.append((r.names[c].lower(), (box[0] + a, box[1] + b, box[2] + a, box[3] + b), cf))
         return ds
 
-    cua_minh = [(p, cf) for ten, p, cf in (chay(model_phone, 0.2 if model_vat is not None else conf) if model_phone is not None else [])
+    cua_minh = [(p, cf) for ten, p, cf in (chay(model_phone, 0.2 if model_vat is not None else conf, imgsz) if model_phone is not None else [])
                 if ten in TEN_PHONE]
     if model_vat is None:
         return [tuple(p) + (1,) for p, _ in cua_minh]
-    thay = chay(model_vat, 0.05)
+    thay = chay(model_vat, 0.05, imgsz_vat or imgsz)
     return chon_phone(cua_minh, [(p, cf) for ten, p, cf in thay if ten in TEN_PHONE],
                       [(ten, p) for ten, p, cf in thay if cf >= 0.25], persons, conf)
 
