@@ -48,6 +48,20 @@ def phone_thuoc_nguoi(phone_box, person_box, mo_rong=0.15):
     return x1 - dx <= cx <= x2 + dx and y1 - dy <= cy <= y2 + dy
 
 
+def nguoi_giu_phone(phone_box, persons):
+    """Moi dien thoai chi thuoc 1 nguoi: trong cac nguoi co box chua dien thoai, chon nguoi co tam gan nhat
+    (tinh theo kich thuoc nguoi) -> nguoi ngoi sat ben khong bi tinh lay. Tra ve track_id hoac None."""
+    cx, cy = tam(phone_box)
+    chon = None
+    for tid, b in persons:
+        if phone_thuoc_nguoi(phone_box, b):
+            mx, my = tam(b)
+            d = math.hypot((cx - mx) / max(1, b[2] - b[0]), (cy - my) / max(1, b[3] - b[1]))
+            if chon is None or d < chon[0]:
+                chon = (d, tid)
+    return None if chon is None else chon[1]
+
+
 def ty_le_trong_ban(person_box, ban_box):
     """Ty le dien tich box nguoi nam trong vung ban (0-1). >= 0.3 thi tinh la nguoi ngoi o ban."""
     ax1, ay1, ax2, ay2 = person_box
@@ -105,7 +119,7 @@ def tim_nhom(person_boxes, he_so_gan=1.0):
 
 class GiamSatHanhVi:
     def __init__(self, ds_ban, nguong_giay=3.0, nguoi_tu_tap=3, he_so_gan=1.0, an_han_giay=2.0, giay_nhan_chu=3.0,
-                 he_so_qua_gan=0.7, ty_le_phone=0.5):
+                 he_so_qua_gan=0.7, ty_le_phone=0.5, ty_le_phone_yeu=0.6):
         # ds_ban: dict ten_ban -> (x1, y1, x2, y2) theo pixel cua khung hinh camera (moi ban = 1 ID co dinh)
         # nguong_giay = 0: bao do ngay khi phat hien (chi phat hien); 600: canh bao sau 10 phut
         # giay_nhan_chu: ngoi lien tuc bao lau thi duoc nhan la "chu ghe"
@@ -119,34 +133,59 @@ class GiamSatHanhVi:
         self.chu_ghe = {ten: None for ten in ds_ban}          # ten_ban -> track_id cua chu ghe
         self.dang_ngoi = {ten: (None, 0.0) for ten in ds_ban}  # ten_ban -> (track_id dang ngoi, ngoi tu luc nao)
         # Chi tinh la dung dien thoai khi thay dien thoai o >= 50% so khung trong 2 giay gan nhat (bo lan nhan nham chop tat)
+        # Dien thoai diem thap (model khong chac) van tinh neu o >= 60% so khung va nam yen 1 cho so voi nguoi
         self.ty_le_phone = ty_le_phone
-        self.ls_phone = {}                                    # track_id -> deque (t, co thay dien thoai)
+        self.ty_le_phone_yeu = ty_le_phone_yeu
+        self.ls_phone = {}                                    # track_id -> deque (t, co dien thoai chac chan, [box dien thoai])
         self.dem_phone = {}                                   # track_id -> BoDem (nguoi KHONG ngoi ban)
         self.dem_ban = {ten: BoDem(nguong_giay, an_han_giay) for ten in ds_ban}       # chu ghe vang mat
         self.dem_phone_ban = {ten: BoDem(nguong_giay, an_han_giay) for ten in ds_ban}
         self.dem_tu_tap = BoDem(nguong_giay, an_han_giay)
 
-    def loc_chop_tat(self, t, thay, dang_thay):
-        """Giu lai nguoi thay dien thoai lien tuc: da theo doi >= 1 giay va >= ty_le_phone so khung trong 2 giay co dien thoai."""
+    def loc_chop_tat(self, t, cua_nguoi, dang_thay):
+        """Giu lai nguoi thay dien thoai lien tuc trong 2 giay gan nhat:
+        - chac chan: da theo doi >= 1 giay, >= ty_le_phone so khung co dien thoai diem cao; HOAC
+        - diem thap: da theo doi >= 1,4 giay, >= ty_le_phone_yeu so khung co dien thoai o CUNG MOT CHO.
+        cua_nguoi: track_id -> [(box, co chac chan khong)]"""
         giu = set()
         for tid in dang_thay:
+            ds = cua_nguoi.get(tid, [])
             q = self.ls_phone.setdefault(tid, deque())
-            q.append((t, tid in thay))
+            q.append((t, any(chac for _, chac in ds), [b for b, _ in ds]))
             while len(q) > 2 and t - q[0][0] > 2.0:
                 q.popleft()
-            if t - q[0][0] >= 1.0 and sum(co for _, co in q) >= self.ty_le_phone * len(q):
+            dai = t - q[0][0]
+            if dai >= 1.0 and sum(co for _, co, _ in q) >= self.ty_le_phone * len(q):
+                giu.add(tid)
+            elif dai >= 1.4 and self.o_cung_cho(q):
                 giu.add(tid)
         self.ls_phone = {k: q for k, q in self.ls_phone.items() if t - q[-1][0] <= 2.0}
         return giu
 
+    def o_cung_cho(self, q):
+        can = self.ty_le_phone_yeu * len(q)
+        if sum(bool(bs) for _, _, bs in q) < can:
+            return False
+        for goc in (b for _, _, bs in q for b in bs):
+            c, gan = tam(goc), 0.5 * math.hypot(goc[2] - goc[0], goc[3] - goc[1])
+            if sum(any(math.dist(tam(b), c) < gan for b in bs) for _, _, bs in q) >= can:
+                return True
+        return False
+
     def cap_nhat(self, t, persons, phones):
-        """t: giay; persons: list (track_id, box); phones: list box.
+        """t: giay; persons: list (track_id, box); phones: list box (x1, y1, x2, y2)
+        hoac (x1, y1, x2, y2, 1/0) voi so cuoi: 1 = chac chan, 0 = diem thap (tim_phone_trong_nguoi tra ve kieu nay).
         Tra ve dict ket qua de ve len hinh va ghi log."""
         kq = {"t": t, "ban": {}, "phone": {}, "phone_canh_bao": set(), "ban_trong": {},
-              "nhom_tu_tap": [], "tu_tap_giay": 0.0, "tu_tap_canh_bao": False, "canh_bao": []}
-        dang_dung = {tid for tid, pbox in persons if any(phone_thuoc_nguoi(ph, pbox) for ph in phones)}
+              "nhom_tu_tap": [], "tu_tap_giay": 0.0, "tu_tap_canh_bao": False, "canh_bao": [], "phone_box": []}
+        cua_nguoi = {}
+        for ph in phones:
+            tid = nguoi_giu_phone(ph[:4], persons)
+            if tid is not None:
+                cua_nguoi.setdefault(tid, []).append((tuple(ph[:4]), len(ph) < 5 or bool(ph[4])))
         dang_thay = {tid for tid, _ in persons}
-        dang_dung = self.loc_chop_tat(t, dang_dung, dang_thay)
+        dang_dung = self.loc_chop_tat(t, cua_nguoi, dang_thay)
+        kq["phone_box"] = [b for tid in dang_dung for b, _ in cua_nguoi.get(tid, [])]     # chi ve dien thoai da xac nhan
 
         # Tu tap: tinh truoc de biet chu ghe vang mat co dang o trong nhom nao khong
         boxes = [pbox for _, pbox in persons]
@@ -260,19 +299,43 @@ def tach_ket_qua(r):
 VAT_DE_NHAM = ("laptop", "keyboard", "book")
 
 
-def bo_vat_de_nham(model_vat, frame, phones):
+def dien_tich(b):
+    return max(0, b[2] - b[0]) * max(0, b[3] - b[1])
+
+
+def iou(a, b):
+    giao = dien_tich((max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])))
+    return giao / max(1e-6, dien_tich(a) + dien_tich(b) - giao)
+
+
+def bo_vat_de_nham(model_vat, frame, phones, persons):
     """Hoi lai YOLO goc (COCO): 'dien thoai' nam > 60% trong laptop / ban phim / sach vo -> nhan nham, bo.
-    phones: [(box, do tin cay)]. Dien thoai cam truoc laptop van giu neu model rat chac (>= 0.7)."""
+    phones: [(box, do tin cay)]. Dien thoai cam truoc laptop van giu neu model rat chac (>= 0.7),
+    tru khi no to gan bang chinh vat do (> 60%): do la mot vat (xap giay, bia ho so), khong phai dien thoai.
+    Vat to hon nua nguoi la YOLO goc nhan nham ca nguoi + ban thanh laptop -> khong dung de loai."""
     r = model_vat.predict(frame, conf=0.25, verbose=False)[0]
     vat = [(r.names[int(c)].lower(), b) for b, c in zip(r.boxes.xyxy.cpu().numpy().tolist(), r.boxes.cls.cpu().numpy().tolist())]
-    return [(p, cf) for p, cf in phones
-            if not any(ten in VAT_DE_NHAM and (ten == "book" or cf < 0.7) and ty_le_trong_ban(p, b) > 0.6 for ten, b in vat)]
+    nguoi = dict(persons)
+
+    def nham(p, cf):
+        tid = nguoi_giu_phone(p, persons)
+        for ten, b in vat:
+            if ten not in VAT_DE_NHAM or ty_le_trong_ban(p, b) <= 0.6:
+                continue
+            if tid is not None and dien_tich(b) >= 0.5 * dien_tich(nguoi[tid]):
+                continue
+            if ten == "book" or cf < 0.7 or dien_tich(p) > 0.6 * dien_tich(b):
+                return True
+        return False
+
+    return [(p, cf) for p, cf in phones if not nham(p, cf)]
 
 
-def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_rong=0.1, model_vat=None):
+def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_rong=0.1, model_vat=None, conf_thap=0.2):
     """Tang 2 (V2): cat rieng tung nguoi, tim dien thoai trong anh cat, tra ve box theo toa do khung hinh goc.
     Dien thoai nho tren camera xa duoc phong to len theo anh cat -> de phat hien hon.
-    model_vat: YOLO goc de loai vat de nham (chi chay khi co nghi ngo dien thoai nen nhe)."""""
+    model_vat: YOLO goc de loai vat de nham (chi chay khi co nghi ngo dien thoai nen nhe).
+    Tra ve (x1, y1, x2, y2, chac): chac = 1 neu diem >= conf; 0 neu chi >= conf_thap (GiamSatHanhVi doi thay lau hon moi tinh)."""
     H, W = frame.shape[:2]
     crops, goc = [], []
     for _, (x1, y1, x2, y2) in persons:
@@ -284,14 +347,19 @@ def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_r
     phones = []
     if not crops:
         return phones
-    for r, (a, b) in zip(model_phone.predict(crops, imgsz=imgsz, conf=conf, verbose=False), goc):
+    for r, (a, b) in zip(model_phone.predict(crops, imgsz=imgsz, conf=min(conf, conf_thap), verbose=False), goc):
         for box, c, cf in zip(r.boxes.xyxy.cpu().numpy().astype(int).tolist(), r.boxes.cls.cpu().numpy().astype(int).tolist(),
                               r.boxes.conf.cpu().numpy().tolist()):
             if r.names[c].lower() in TEN_PHONE:
                 phones.append(((box[0] + a, box[1] + b, box[2] + a, box[3] + b), cf))
-    if phones and model_vat is not None:
-        phones = bo_vat_de_nham(model_vat, frame, phones)
-    return [box for box, _ in phones]
+    # Nguoi ngoi sat nhau: 1 dien thoai hien trong 2 anh cat -> chi giu box diem cao nhat
+    khac = []
+    for p, cf in sorted(phones, key=lambda z: -z[1]):
+        if all(iou(p, q) <= 0.4 for q, _ in khac):
+            khac.append((p, cf))
+    if khac and model_vat is not None:
+        khac = bo_vat_de_nham(model_vat, frame, khac, persons)
+    return [tuple(p) + (int(cf >= conf),) for p, cf in khac]
 
 
 def ve_len_khung(frame, persons, phones, kq, ds_ban, nguoi_tu_tap=3):
@@ -351,7 +419,7 @@ def ve_len_khung(frame, persons, phones, kq, ds_ban, nguoi_tu_tap=3):
         cv2.rectangle(frame, (x1, y1), (x2, y2), m, 2)
         nhan(f"GATHERING - {len(g)} people {kq['tu_tap_giay']:.0f}s", x1, y2 + 22, m)
 
-    for (x1, y1, x2, y2) in phones:
+    for (x1, y1, x2, y2) in kq["phone_box"]:
         cv2.rectangle(frame, (x1, y1), (x2, y2), VANG, 2)
         cv2.putText(frame, "phone", (x1, y2 + 14), FONT, 0.45, VANG, 1, cv2.LINE_AA)
 
