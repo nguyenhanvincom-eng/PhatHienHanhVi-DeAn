@@ -119,11 +119,17 @@ def tim_nhom(person_boxes, he_so_gan=1.0):
 
 class GiamSatHanhVi:
     def __init__(self, ds_ban, nguong_giay=3.0, nguoi_tu_tap=3, he_so_gan=1.0, an_han_giay=2.0, giay_nhan_chu=3.0,
-                 he_so_qua_gan=0.7, ty_le_phone=0.5, ty_le_phone_yeu=0.6):
+                 he_so_qua_gan=0.7, ty_le_phone=0.5, ty_le_phone_yeu=0.6,
+                 chu_ban_dau=None):
         # ds_ban: dict ten_ban -> (x1, y1, x2, y2) theo pixel cua khung hinh camera (moi ban = 1 ID co dinh)
         # nguong_giay = 0: bao do ngay khi phat hien (chi phat hien); 600: canh bao sau 10 phut
         # giay_nhan_chu: ngoi lien tuc bao lau thi duoc nhan la "chu ghe"
+        # chu_ban_dau: ten_ban -> box nguoi la chu ban nhung DA ngoi xa ban tu dau video (xem tao_ban_tu_dong)
         self.ds_ban = ds_ban
+        self.camera_dong = False                              # camera di chuyen nhieu -> khong danh gia roi vi tri
+        self.ngoai_khung = set()                              # ten cac ban camera khong con thay (BamBan cap nhat)
+        self.chu_ban_dau = dict(chu_ban_dau or {})
+        self.phone_truoc = []                                 # [(t, box dien thoai, track_id nguoi giu)]
         self.nguong = nguong_giay
         self.nguoi_tu_tap = nguoi_tu_tap
         self.he_so_gan = he_so_gan
@@ -141,6 +147,15 @@ class GiamSatHanhVi:
         self.dem_ban = {ten: BoDem(nguong_giay, an_han_giay) for ten in ds_ban}       # chu ghe vang mat
         self.dem_phone_ban = {ten: BoDem(nguong_giay, an_han_giay) for ten in ds_ban}
         self.dem_tu_tap = BoDem(nguong_giay, an_han_giay)
+
+    def ai_giu_phone(self, t, ph, persons):
+        """Dien thoai van o cho cu (so voi < 1 giay truoc) va nguoi giu cu con o do -> van la nguoi cu.
+        Nho vay khi khung nguoi co giat hoac bi che, dien thoai khong nhay sang nguoi ngoi canh."""
+        c, co = tam(ph), math.hypot(ph[2] - ph[0], ph[3] - ph[1])
+        hop = dict(persons)
+        gan = [(math.dist(c, tam(b)), -t0, tid) for t0, b, tid in self.phone_truoc
+               if tid in hop and math.dist(c, tam(b)) < co and phone_thuoc_nguoi(ph, hop[tid], 0.6)]
+        return min(gan)[2] if gan else nguoi_giu_phone(ph, persons)
 
     def loc_chop_tat(self, t, cua_nguoi, dang_thay):
         """Giu lai nguoi thay dien thoai lien tuc trong 2 giay gan nhat:
@@ -179,10 +194,19 @@ class GiamSatHanhVi:
         kq = {"t": t, "ban": {}, "phone": {}, "phone_canh_bao": set(), "ban_trong": {},
               "nhom_tu_tap": [], "tu_tap_giay": 0.0, "tu_tap_canh_bao": False, "canh_bao": [], "phone_box": []}
         cua_nguoi = {}
+        for ten, hop in list(self.chu_ban_dau.items()):       # nhan chu ban dang ngoi xa ban
+            gan = max(persons, key=lambda p: iou(p[1], hop), default=None)
+            if gan is not None and iou(gan[1], hop) > 0.5:
+                self.chu_ghe[ten] = gan[0]
+                del self.chu_ban_dau[ten]
+        self.phone_truoc = [x for x in self.phone_truoc if t - x[0] <= 1.0]
+        moi = []
         for ph in phones:
-            tid = nguoi_giu_phone(ph[:4], persons)
+            tid = self.ai_giu_phone(t, ph[:4], persons)
             if tid is not None:
+                moi.append((t, tuple(ph[:4]), tid))
                 cua_nguoi.setdefault(tid, []).append((tuple(ph[:4]), len(ph) < 5 or bool(ph[4])))
+        self.phone_truoc += moi
         dang_thay = {tid for tid, _ in persons}
         dang_dung = self.loc_chop_tat(t, cua_nguoi, dang_thay)
         kq["phone_box"] = [b for tid in dang_dung for b, _ in cua_nguoi.get(tid, [])]     # chi ve dien thoai da xac nhan
@@ -219,6 +243,12 @@ class GiamSatHanhVi:
             if tid is not None and tid != chu and t - tu_luc >= self.giay_nhan_chu and chu not in dang_thay:
                 self.chu_ghe[ten] = chu = tid
 
+            if ten in self.ngoai_khung:                       # camera quay di, khong con thay ban -> khong ket luan vang mat
+                self.dem_ban[ten].cap_nhat(False, t)
+                self.dem_phone_ban[ten].cap_nhat(False, t)
+                kq["ban"][ten] = {"trang_thai": "OUT OF VIEW", "giay": 0.0, "canh_bao": False, "tid": None, "box": None,
+                                  "chu": chu, "phone": False}
+                continue
             co_nguoi = tid is not None and (chu is None or tid == chu or chu not in dang_thay)
             g_vang = self.dem_ban[ten].cap_nhat(not co_nguoi, t)
             g_dt = self.dem_phone_ban[ten].cap_nhat(co_nguoi and tid in dang_dung, t)
@@ -236,18 +266,22 @@ class GiamSatHanhVi:
             canh = dem is not None and dem.canh_bao(t)
             kq["ban"][ten] = {"trang_thai": tt, "giay": giay, "canh_bao": canh, "tid": tid if co_nguoi else None,
                               "box": pbox if co_nguoi else None, "chu": chu}
+            kq["ban"][ten]["phone"] = False
             if canh:
                 kq["canh_bao"].append(f"{ten} {viec} {giay:.0f}s")
 
         # Nguoi khong ngoi ban nao (dang di lai) ma dung dien thoai -> dem theo track_id
+        ghe_cua = {chu: ten for ten, chu in self.chu_ghe.items() if chu is not None}
         for tid in (set(self.dem_phone) | dang_dung) - o_ban:
             dem = self.dem_phone.setdefault(tid, BoDem(self.nguong, self.an_han))
             giay = dem.cap_nhat(tid in dang_dung, t)
             if dem.bat_dau is not None:
                 kq["phone"][tid] = giay
+                if tid in ghe_cua:                            # chu ban vua roi vi tri vua dung dien thoai
+                    kq["ban"][ghe_cua[tid]]["phone"] = True
                 if dem.canh_bao(t):
                     kq["phone_canh_bao"].add(tid)
-                    kq["canh_bao"].append(f"ID {tid} dung dien thoai {giay:.0f}s")
+                    kq["canh_bao"].append(f"{ghe_cua.get(tid, f'ID {tid}')} dung dien thoai {giay:.0f}s")
         self.dem_phone = {k: v for k, v in self.dem_phone.items()
                           if k not in o_ban and (v.bat_dau is not None or k in dang_dung)}
 
@@ -273,6 +307,111 @@ def tao_tracker_reid(duong_dan="botsort_reid.yaml", giu_khung=90):
     cfg.update({"with_reid": True, "model": "auto", "track_buffer": giu_khung, "gmc_method": "none"})
     yaml.safe_dump(cfg, open(duong_dan, "w", encoding="utf-8"))
     return duong_dan
+
+
+def tao_ban_tu_dong(cac_khung, model_nguoi, model_vat, conf=0.35):
+    """Tu khai bao ban khi chua co ban.json, tu vai khung hinh dau. Tra ve (ds_ban, chu_ban_dau).
+    - Binh thuong: cho moi nguoi dang ngoi = 1 ban.
+    - Thay ro mot cai ban (>= nua so khung) ma nguoi ngoi TACH ra khoi ban, khong dung laptop/ban phim nao
+      -> ban la cai ban do, nguoi nay da roi vi tri ngay tu dau."""
+    f0 = cac_khung[0]
+    H, W = f0.shape[:2]
+    r = model_nguoi.predict(f0, classes=[0], conf=conf, verbose=False)[0]
+    nguoi = [tuple(b) for b in r.boxes.xyxy.cpu().numpy().astype(int).tolist()]
+    ban_that, may = [], []                                    # ban_that: [box, so khung thay]
+    for f in cac_khung:
+        r = model_vat.predict(f, conf=0.2, verbose=False)[0]
+        da = set()
+        for b, c, cf in zip(r.boxes.xyxy.cpu().numpy().astype(int).tolist(), r.boxes.cls.cpu().numpy(), r.boxes.conf.cpu().numpy()):
+            ten = r.names[int(c)].lower()
+            if ten in ("laptop", "keyboard"):
+                may.append(tuple(b))
+            elif ten == "dining table" and cf >= 0.3:
+                k = next((k for k, (q, _) in enumerate(ban_that) if iou(q, b) > 0.5), None)
+                if k is None:
+                    ban_that.append([tuple(b), 1]); da.add(len(ban_that) - 1)
+                elif k not in da:
+                    ban_that[k][1] += 1; da.add(k)
+    ban_that = [b for b, n in ban_that if n >= len(cac_khung) / 2]
+
+    def trum(a, b):      # phan be ngang cua nguoi a bi vat b trum len; am = khoang cach (tinh theo be ngang nguoi)
+        doc = min(a[3], b[3]) - max(a[1], b[1])
+        return (min(a[2], b[2]) - max(a[0], b[0])) / max(1, a[2] - a[0]) if doc > 0 else -9
+
+    ds_ban, chu_ban_dau, da_nhan = {}, {}, set()
+    cua_ai = [k for k, b in enumerate(ban_that) if any(trum(p, b) >= 0.15 for p in nguoi)]      # ban da co nguoi ngoi
+    for i, p in enumerate(nguoi):
+        ten = f"Ban {i + 1}"
+        xa = [(-trum(p, b), k) for k, b in enumerate(ban_that) if k not in cua_ai and k not in da_nhan and trum(p, b) > -1]
+        if xa and all(trum(p, b) < 0.15 for b in ban_that) and all(trum(p, b) <= 0 for b in may):
+            k = min(xa)[1]
+            da_nhan.add(k)
+            ds_ban[ten], chu_ban_dau[ten] = ban_that[k], p
+        else:
+            dx, dy = int((p[2] - p[0]) * 0.1), int((p[3] - p[1]) * 0.1)
+            ds_ban[ten] = (max(0, p[0] - dx), max(0, p[1] - dy), min(W, p[2] + dx), min(H, p[3] + dy))
+    return ds_ban, chu_ban_dau
+
+
+class BamBan:
+    """Camera bi xe dich / quay: cho vung ban chay theo nen (bo qua vung co nguoi). Camera dung yen thi vung ban giu nguyen.
+    Camera di vong quanh / tien vao (dich > 15% be ngang VA vat gan, vat xa troi khac nhau > 5%): khong the biet ban o dau nua
+    -> gs.camera_dong = True, dung ket luan roi vi tri (dien thoai va tu tap van chay)."""
+
+    def __init__(self, gs, rong=480):
+        self.gs, self.rong, self.truoc, self.nguoi_truoc, self.luc = gs, rong, None, [], None
+        self.tong, self.lech = None, 0.0                      # chuyen dong cong don; do troi khac nhau cong don (phan be ngang)
+        self.ban = {t: [float(v) for v in b] for t, b in gs.ds_ban.items()}
+
+    def cap_nhat(self, t, frame, persons):
+        import cv2
+        import numpy as np
+        if self.gs.camera_dong or (self.luc is not None and t - self.luc < 0.15):      # ~6 lan / giay la du
+            return
+        self.luc = t
+        H, W = frame.shape[:2]
+        k = self.rong / max(H, W)
+        xam = cv2.cvtColor(cv2.resize(frame, None, fx=k, fy=k), cv2.COLOR_BGR2GRAY)
+        truoc, nguoi, self.truoc, self.nguoi_truoc = self.truoc, self.nguoi_truoc, xam, [b for _, b in persons]
+        if truoc is None:
+            return
+        mat_na = np.full_like(truoc, 255)
+        for x1, y1, x2, y2 in nguoi + self.nguoi_truoc:
+            mat_na[max(0, int(y1 * k) - 4):int(y2 * k) + 4, max(0, int(x1 * k) - 4):int(x2 * k) + 4] = 0
+        a = cv2.goodFeaturesToTrack(truoc, 300, 0.01, 6, mask=mat_na)
+        if a is None or len(a) < 12:
+            return
+        b, ok, _ = cv2.calcOpticalFlowPyrLK(truoc, xam, a, None)
+        ok = ok.ravel() == 1
+        a, b = a[ok].reshape(-1, 2), b[ok].reshape(-1, 2)
+        if len(a) < 12:
+            return
+        M, _ = cv2.estimateAffinePartial2D(a, b, method=cv2.RANSAC, ransacReprojThreshold=1.5)
+        if M is None or np.median(np.linalg.norm(b - a, axis=1)) < 0.08:      # gan nhu dung yen -> khong dong vao
+            return
+        du = b - (a @ M[:, :2].T + M[:, 2])
+        h, w = xam.shape
+        self.lech += np.percentile(np.linalg.norm(du - np.median(du, axis=0), axis=1), 75) / w
+        M3 = np.vstack([M, [0, 0, 1]])
+        self.tong = M3 if self.tong is None else M3 @ self.tong
+        giua = np.array([w / 2, h / 2, 1])
+        if np.linalg.norm((self.tong @ giua - giua)[:2]) / w > 0.15 and self.lech > 0.05:
+            self.gs.camera_dong = True
+            self.gs.ngoai_khung = set(self.ban)
+            return
+        for ten, q in self.ban.items():
+            x1, y1, x2, y2 = [v * k for v in q]
+            g = np.array([[x1, y1], [x2, y2]]) @ M[:, :2].T + M[:, 2]
+            # Vat gan camera troi nhanh hon vat o xa -> chinh them theo cac diem nen quanh chinh ban do
+            rx, ry = 0.5 * (x2 - x1), 0.5 * (y2 - y1)
+            gan = (a[:, 0] > x1 - rx) & (a[:, 0] < x2 + rx) & (a[:, 1] > y1 - ry) & (a[:, 1] < y2 + ry)
+            if gan.sum() >= 8:
+                g = g + np.median(du[gan], axis=0)
+            self.ban[ten] = (g.ravel() / k).tolist()
+            x1, y1, x2, y2 = self.ban[ten]
+            thay = max(0, min(W, x2) - max(0, x1)) * max(0, min(H, y2) - max(0, y1))
+            (self.gs.ngoai_khung.discard if thay >= 0.4 * max(1, (x2 - x1) * (y2 - y1)) else self.gs.ngoai_khung.add)(ten)
+        self.gs.ds_ban = {t: tuple(int(round(v)) for v in q) for t, q in self.ban.items()}
 
 
 # ---------------- Doc ket qua YOLO va ve len khung hinh ----------------
@@ -386,12 +525,17 @@ def ve_len_khung(frame, persons, phones, kq, ds_ban, nguoi_tu_tap=3):
         cv2.rectangle(frame, (x, y - h - 6), (x + w + 6, y), mau, -1)
         cv2.putText(frame, text, (x + 3, y - 4), FONT, co, TRANG, 1, cv2.LINE_AA)
 
+    def ten_tt(tt):
+        return tt["trang_thai"] + (" + PHONE USAGE" if tt["phone"] else "")
+
     def mau_muc(dang_co, canh):
         return XANH if not dang_co else (DO if canh else CAM)
 
     # Ban: khung ban + khung nguoi ngoi o ban
     o_ban = set()
     for ten, tt in kq["ban"].items():
+        if tt["trang_thai"] == "OUT OF VIEW":
+            continue
         m = mau_muc(tt["trang_thai"] != "WORKING", tt["canh_bao"])
         x1, y1, x2, y2 = ds_ban[ten]
         cv2.rectangle(frame, (x1, y1), (x2, y2), m, 1 if tt["trang_thai"] == "WORKING" else 2)
@@ -399,7 +543,7 @@ def ve_len_khung(frame, persons, phones, kq, ds_ban, nguoi_tu_tap=3):
             o_ban.add(tt["tid"])
             bx1, by1, bx2, by2 = tt["box"]
             cv2.rectangle(frame, (bx1, by1), (bx2, by2), m, 2)
-        chu = f"{ten} - {tt['trang_thai']}" + (f" {tt['giay']:.0f}s" if tt["trang_thai"] != "WORKING" else "")
+        chu = f"{ten} - {ten_tt(tt)}" + (f" {tt['giay']:.0f}s" if tt["trang_thai"] != "WORKING" else "")
         nhan(chu, x1, y1, m)
 
     # Nguoi khong ngoi ban: dang di lai / tu tap / dung dien thoai
@@ -437,14 +581,15 @@ def ve_len_khung(frame, persons, phones, kq, ds_ban, nguoi_tu_tap=3):
     # Bang trang thai goc trai (nen den mo)
     dong = [(TRANG, "AI OFFICE MONITORING", False), (TRANG, f"t = {kq['t']:05.1f}s", False)]
     for ten, tt in kq["ban"].items():
-        dong.append((mau_muc(tt["trang_thai"] != "WORKING", tt["canh_bao"]), f"{ten} - {tt['trang_thai']}", True))
+        m = XAM if tt["trang_thai"] == "OUT OF VIEW" else mau_muc(tt["trang_thai"] != "WORKING", tt["canh_bao"])
+        dong.append((m, f"{ten} - {ten_tt(tt)}", True))
     if kq["nhom_tu_tap"]:
         dong.append((mau_muc(True, kq["tu_tap_canh_bao"]),
                      f"GATHERING - {max(len(g) for g in kq['nhom_tu_tap'])} people", True))
     so_lam = sum(tt["trang_thai"] == "WORKING" for tt in kq["ban"].values())
     dong.append((TRANG, f"Working: {so_lam}  Alerts: {len(kq['canh_bao'])}", False))
     cao = min(frame.shape[0], 12 + 20 * len(dong))
-    rong = min(frame.shape[1], 250)
+    rong = min(frame.shape[1], 290)
     frame[0:cao, 0:rong] = (frame[0:cao, 0:rong] * 0.4).astype(frame.dtype)
     for k, (m, chu, cham) in enumerate(dong):
         y = 22 + 20 * k
