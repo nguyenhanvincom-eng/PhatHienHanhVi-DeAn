@@ -308,34 +308,43 @@ def iou(a, b):
     return giao / max(1e-6, dien_tich(a) + dien_tich(b) - giao)
 
 
-def bo_vat_de_nham(model_vat, frame, phones, persons):
-    """Hoi lai YOLO goc (COCO): 'dien thoai' nam > 60% trong laptop / ban phim / sach vo -> nhan nham, bo.
-    phones: [(box, do tin cay)]. Dien thoai cam truoc laptop van giu neu model rat chac (>= 0.7),
-    tru khi no to gan bang chinh vat do (> 60%): do la mot vat (xap giay, bia ho so), khong phai dien thoai.
+def la_vat_de_nham(p, cf, vat, persons):
+    """'Dien thoai' nam > 60% trong laptop / ban phim / sach vo (YOLO goc nhan ra) -> nhan nham.
+    Dien thoai cam truoc laptop van giu neu rat chac (>= 0.7), tru khi no to gan bang chinh vat do (xap giay, bia ho so).
     Vat to hon nua nguoi la YOLO goc nhan nham ca nguoi + ban thanh laptop -> khong dung de loai."""
-    r = model_vat.predict(frame, conf=0.25, verbose=False)[0]
-    vat = [(r.names[int(c)].lower(), b) for b, c in zip(r.boxes.xyxy.cpu().numpy().tolist(), r.boxes.cls.cpu().numpy().tolist())]
-    nguoi = dict(persons)
-
-    def nham(p, cf):
-        tid = nguoi_giu_phone(p, persons)
-        for ten, b in vat:
-            if ten not in VAT_DE_NHAM or ty_le_trong_ban(p, b) <= 0.6:
-                continue
-            if tid is not None and dien_tich(b) >= 0.5 * dien_tich(nguoi[tid]):
-                continue
-            if ten == "book" or cf < 0.7 or dien_tich(p) > 0.6 * dien_tich(b):
-                return True
-        return False
-
-    return [(p, cf) for p, cf in phones if not nham(p, cf)]
+    tid = nguoi_giu_phone(p, persons)
+    nguoi = dict(persons).get(tid)
+    for ten, b in vat:
+        if ten not in VAT_DE_NHAM or ty_le_trong_ban(p, b) <= 0.6:
+            continue
+        if nguoi is not None and dien_tich(b) >= 0.5 * dien_tich(nguoi):
+            continue
+        if ten == "book" or cf < 0.7 or dien_tich(p) > 0.6 * dien_tich(b):
+            return True
+    return False
 
 
-def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_rong=0.1, model_vat=None, conf_thap=0.2):
-    """Tang 2 (V2): cat rieng tung nguoi, tim dien thoai trong anh cat, tra ve box theo toa do khung hinh goc.
+def chon_phone(cua_minh, cua_goc, vat, persons, conf=0.5):
+    """2 model cung quyet dinh. cua_minh: model tu train; cua_goc: YOLO goc (da hoc 80 loai vat) -> deu la [(box, diem)].
+    Nhan 1 dien thoai khi: YOLO goc thay (>= 0.2); HOAC model tu train thay (>= 0.2) va YOLO goc cung hoi thay (>= 0.05);
+    HOAC model tu train rat chac (>= 0.7). Tra ve [(x1, y1, x2, y2, chac)]: chac = 0 thi phai thay lau va dung yen moi tinh."""
+    ung_vien = [(p, cf, int(cf >= 0.5)) for p, cf in cua_goc if cf >= 0.2]
+    for p, cf in cua_minh:
+        ho_tro = max([c for q, c in cua_goc if iou(p, q) > 0.3], default=0)
+        if (cf >= 0.2 and ho_tro >= 0.05) or cf >= 0.7:
+            ung_vien.append((p, cf, int(cf >= conf and ho_tro >= 0.05)))
+    giu = []
+    for p, cf, chac in sorted(ung_vien, key=lambda z: (-z[2], -z[1])):
+        if all(iou(p, q[:4]) <= 0.4 for q in giu) and not la_vat_de_nham(p, cf, vat, persons):
+            giu.append(tuple(p) + (chac,))
+    return giu
+
+
+def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_rong=0.1, model_vat=None):
+    """Tang 2: cat rieng tung nguoi, tim dien thoai trong anh cat, tra ve box theo toa do khung hinh goc.
     Dien thoai nho tren camera xa duoc phong to len theo anh cat -> de phat hien hon.
-    model_vat: YOLO goc de loai vat de nham (chi chay khi co nghi ngo dien thoai nen nhe).
-    Tra ve (x1, y1, x2, y2, chac): chac = 1 neu diem >= conf; 0 neu chi >= conf_thap (GiamSatHanhVi doi thay lau hon moi tinh)."""
+    model_vat: YOLO goc (yolo11s) chay tren cung anh cat de 2 model cung quyet dinh (xem chon_phone).
+    model_phone = None: chi dung YOLO goc. Khong co model_vat: chi dung model tu train, nguong conf."""
     H, W = frame.shape[:2]
     crops, goc = [], []
     for _, (x1, y1, x2, y2) in persons:
@@ -344,22 +353,24 @@ def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_r
         if c - a >= 8 and d - b >= 8:
             crops.append(frame[b:d, a:c])
             goc.append((a, b))
-    phones = []
     if not crops:
-        return phones
-    for r, (a, b) in zip(model_phone.predict(crops, imgsz=imgsz, conf=min(conf, conf_thap), verbose=False), goc):
-        for box, c, cf in zip(r.boxes.xyxy.cpu().numpy().astype(int).tolist(), r.boxes.cls.cpu().numpy().astype(int).tolist(),
-                              r.boxes.conf.cpu().numpy().tolist()):
-            if r.names[c].lower() in TEN_PHONE:
-                phones.append(((box[0] + a, box[1] + b, box[2] + a, box[3] + b), cf))
-    # Nguoi ngoi sat nhau: 1 dien thoai hien trong 2 anh cat -> chi giu box diem cao nhat
-    khac = []
-    for p, cf in sorted(phones, key=lambda z: -z[1]):
-        if all(iou(p, q) <= 0.4 for q, _ in khac):
-            khac.append((p, cf))
-    if khac and model_vat is not None:
-        khac = bo_vat_de_nham(model_vat, frame, khac, persons)
-    return [tuple(p) + (int(cf >= conf),) for p, cf in khac]
+        return []
+
+    def chay(model, nguong):
+        ds = []
+        for r, (a, b) in zip(model.predict(crops, imgsz=imgsz, conf=nguong, verbose=False), goc):
+            for box, c, cf in zip(r.boxes.xyxy.cpu().numpy().astype(int).tolist(), r.boxes.cls.cpu().numpy().astype(int).tolist(),
+                                  r.boxes.conf.cpu().numpy().tolist()):
+                ds.append((r.names[c].lower(), (box[0] + a, box[1] + b, box[2] + a, box[3] + b), cf))
+        return ds
+
+    cua_minh = [(p, cf) for ten, p, cf in (chay(model_phone, 0.2 if model_vat is not None else conf) if model_phone is not None else [])
+                if ten in TEN_PHONE]
+    if model_vat is None:
+        return [tuple(p) + (1,) for p, _ in cua_minh]
+    thay = chay(model_vat, 0.05)
+    return chon_phone(cua_minh, [(p, cf) for ten, p, cf in thay if ten in TEN_PHONE],
+                      [(ten, p) for ten, p, cf in thay if cf >= 0.25], persons, conf)
 
 
 def ve_len_khung(frame, persons, phones, kq, ds_ban, nguoi_tu_tap=3):

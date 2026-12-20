@@ -23,6 +23,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="best.onnx", help="V1: model person+phone | V2: model tim nguoi (tang 1)")
     ap.add_argument("--model-phone", default=None, help="V2: model dien thoai chay tren anh cat tung nguoi (tang 2)")
+    ap.add_argument("--model-vat", default="yolo11s.pt", help="V2: YOLO goc cung quyet dinh voi model dien thoai (tu tai lan dau)")
     ap.add_argument("--phone-imgsz", type=int, default=320)
     ap.add_argument("--phone-conf", type=float, default=0.5)
     ap.add_argument("--phone-moi-n", type=int, default=3, help="V2: chay tang 2 moi N frame xu ly")
@@ -46,7 +47,7 @@ def main():
     tracker = "bytetrack.yaml" if a.khong_reid else hanhvi.tao_tracker_reid("botsort_reid.yaml")
     model = YOLO(a.model, task="detect")
     model_phone = YOLO(a.model_phone, task="detect") if a.model_phone else None
-    model_vat = YOLO(a.model, task="detect") if a.model_phone else None    # YOLO goc, loai laptop/ban phim/sach bi nham
+    model_vat = YOLO(a.model_vat, task="detect") if a.model_phone else None    # YOLO goc: cung quyet dinh voi model phone (chon_phone)
     gs = hanhvi.GiamSatHanhVi(ds_ban, nguong_giay=a.nguong, nguoi_tu_tap=a.nguoi_tu_tap, he_so_gan=a.he_so_gan)
     cap = cv2.VideoCapture(int(a.source) if a.source.isdigit() else a.source)
 
