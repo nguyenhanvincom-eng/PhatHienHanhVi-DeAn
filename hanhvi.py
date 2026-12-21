@@ -202,8 +202,10 @@ class GiamSatHanhVi:
                 del self.chu_ban_dau[ten]
         self.phone_truoc = [x for x in self.phone_truoc if t - x[0] <= 1.0]
         moi = []
+        hop = dict(persons)
         for ph in phones:
-            tid = self.ai_giu_phone(t, ph[:4], persons)
+            # so thu 6 (neu co): track_id nguoi co tay / tai sat dien thoai (xem cam_tren_tay) -> chinh nguoi do dang dung
+            tid = ph[5] if len(ph) > 5 and ph[5] in hop else self.ai_giu_phone(t, ph[:4], persons)
             if tid is not None:
                 moi.append((t, tuple(ph[:4]), tid))
                 cua_nguoi.setdefault(tid, []).append((tuple(ph[:4]), len(ph) < 5 or bool(ph[4])))
@@ -509,12 +511,68 @@ def chon_phone(cua_minh, cua_goc, vat, persons, conf=0.5):
     return giu
 
 
-def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_rong=0.1, model_vat=None, khung_net=None, imgsz_vat=None):
+def cam_tren_tay(ph, kp, person_box, k_tay=1.0, k_dau=0.8, c=0.3):
+    """Dien thoai co dang duoc dung khong: tam dien thoai sat co tay (cam tren tay) hoac sat mui / tai (dang nghe goi).
+    kp: 17 diem COCO [(x, y, do tin)] cua nguoi. Thuoc do = be ngang vai (it nhat 12% chieu cao nguoi), neu khong thay vai: 1/4 chieu cao.
+    Tra ve muc gan: <= 1 la dang cam / dang nghe (cang nho cang sat), > 1 la khong; None khi khong thay tay va dau.
+    Do tren anh COCO (nguong 0,2): bat dung 68% -> 61%, bao nham 3,3% -> 2,4%; phan 'mat' gom ca dien thoai nam tren ban."""
+    h = person_box[3] - person_box[1]
+    if kp[5][2] >= c and kp[6][2] >= c:
+        s = max(math.dist(kp[5][:2], kp[6][:2]), 0.12 * h)
+    else:
+        s = 0.25 * h
+    cx, cy = tam(ph)
+    co = 0.5 * math.hypot(ph[2] - ph[0], ph[3] - ph[1])
+    tay = [math.hypot(cx - kp[i][0], cy - kp[i][1]) for i in (9, 10) if kp[i][2] >= c]
+    dau = [math.hypot(cx - kp[i][0], cy - kp[i][1]) for i in (0, 3, 4) if kp[i][2] >= c]
+    if not tay and not dau:
+        return None
+    return min([d / (k_tay * s + co) for d in tay] + [d / (k_dau * s + co) for d in dau])
+
+
+def loc_theo_tay(phones, model_tay, net, q, persons, mo_rong=0.1, imgsz=320):
+    """Bo dien thoai nam tren ban / khong ai cam (vd hop den, so, chuot): chay YOLO pose tren anh cat nhung nguoi
+    co dien thoai trong vung minh. Giu dien thoai sat tay hoac dau cua mot nguoi (them track_id nguoi do vao cuoi);
+    khong thay tay va dau cua ai -> giu nguyen (khong ket luan duoc)."""
+    H, W = net.shape[0] / q, net.shape[1] / q
+    can = [(tid, b) for tid, b in persons if any(phone_thuoc_nguoi(p[:4], b) for p in phones)]
+    if not can:
+        return phones
+    crops, meta = [], []
+    for tid, (x1, y1, x2, y2) in can:
+        dx, dy = (x2 - x1) * mo_rong, (y2 - y1) * mo_rong
+        a, b, c, d = max(0, x1 - dx), max(0, y1 - dy), min(W, x2 + dx), min(H, y2 + dy)
+        if c - a >= 8 and d - b >= 8:
+            crops.append(net[int(b * q):int(d * q), int(a * q):int(c * q)])
+            meta.append((tid, (x1, y1, x2, y2), a, b))
+    kps = []
+    for r, (tid, box, a, b) in zip(model_tay.predict(crops, imgsz=imgsz, conf=0.25, verbose=False) if crops else [], meta):
+        if len(r.boxes) == 0 or r.keypoints is None:
+            continue
+        bx = [[v / q + o for v, o in zip(z, (a, b, a, b))] for z in r.boxes.xyxy.tolist()]
+        j = max(range(len(bx)), key=lambda j: iou(bx[j], box))
+        if iou(bx[j], box) > 0.3:
+            kps.append((tid, box, [(x / q + a, y / q + b, cf) for (x, y), cf in
+                                   zip(r.keypoints.xy[j].tolist(), r.keypoints.conf[j].tolist())]))
+    giu = []
+    for p in phones:
+        xet = [(cam_tren_tay(p[:4], kp, box), tid) for tid, box, kp in kps if phone_thuoc_nguoi(p[:4], box)]
+        cam = [(m, tid) for m, tid in xet if m is not None and m <= 1]
+        if cam:
+            giu.append(tuple(p[:5]) + (min(cam)[1],))        # nhieu nguoi cung gan: chu la nguoi co tay sat nhat
+        elif all(m is None for m, _ in xet):
+            giu.append(tuple(p[:5]))
+    return giu
+
+
+def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_rong=0.1, model_vat=None, khung_net=None, imgsz_vat=None,
+                          model_tay=None):
     """Tang 2: cat rieng tung nguoi, tim dien thoai trong anh cat, tra ve box theo toa do khung hinh goc.
     Dien thoai nho tren camera xa duoc phong to len theo anh cat -> de phat hien hon.
     model_vat: YOLO goc (yolo11s) chay tren cung anh cat de 2 model cung quyet dinh (xem chon_phone).
     khung_net: cung khung hinh nhung do phan giai cao hon -> cat nguoi tu day, nguoi ngoi xa van ro dien thoai.
     imgsz_vat: co anh cho YOLO goc (mac dinh = imgsz; 640 nhin ro hon nhung cham hon).
+    model_tay: YOLO pose (yolo11n-pose) -> chi giu dien thoai dang cam tren tay / sat tai (xem loc_theo_tay).
     model_phone = None: chi dung YOLO goc. Khong co model_vat: chi dung model tu train, nguong conf."""
     H, W = frame.shape[:2]
     net = frame if khung_net is None else khung_net
@@ -540,10 +598,12 @@ def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_r
     cua_minh = [(p, cf) for ten, p, cf in (chay(model_phone, 0.2 if model_vat is not None else conf, imgsz) if model_phone is not None else [])
                 if ten in TEN_PHONE]
     if model_vat is None:
-        return [tuple(p) + (1,) for p, _ in cua_minh]
-    thay = chay(model_vat, 0.05, imgsz_vat or imgsz)
-    return chon_phone(cua_minh, [(p, cf) for ten, p, cf in thay if ten in TEN_PHONE],
-                      [(ten, p) for ten, p, cf in thay if cf >= 0.25], persons, conf)
+        ra = [tuple(p) + (1,) for p, _ in cua_minh]
+    else:
+        thay = chay(model_vat, 0.05, imgsz_vat or imgsz)
+        ra = chon_phone(cua_minh, [(p, cf) for ten, p, cf in thay if ten in TEN_PHONE],
+                        [(ten, p) for ten, p, cf in thay if cf >= 0.25], persons, conf)
+    return loc_theo_tay(ra, model_tay, net, q, persons, mo_rong) if model_tay is not None and ra else ra
 
 
 def ve_len_khung(frame, persons, phones, kq, ds_ban, nguoi_tu_tap=3):
