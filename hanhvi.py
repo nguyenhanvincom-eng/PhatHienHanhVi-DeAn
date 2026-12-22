@@ -71,17 +71,21 @@ def ty_le_trong_ban(person_box, ban_box):
     return w * h / max(1e-6, (ax2 - ax1) * (ay2 - ay1))
 
 
-def ghep_ban_nguoi(ds_ban, boxes):
+def ghep_ban_nguoi(ds_ban, boxes, uu_tien=None, nguong_chu=0.1):
     """Ghep moi ban voi 1 nguoi va moi nguoi voi 1 ban (vung ban chong nhau thi 1 nguoi khong bi tinh 2 ban).
-    Uu tien cap trung khop nhat (IoU); chi xet nguoi co >= 30% box nam trong vung ban. Tra ve {ten_ban: so thu tu nguoi}."""
+    Uu tien cap trung khop nhat (IoU); chi xet nguoi co >= 30% box nam trong vung ban. Tra ve {ten_ban: so thu tu nguoi}.
+    uu_tien: {ten_ban: so thu tu chu ghe}. Chu ghe chi can >= nguong_chu (10%) con trong vung ban va duoc ghep truoc,
+    nen xoay ghe, nga nguoi, voi tay sang ben khong bi coi la roi ban."""
     cap = []
+    uu_tien = uu_tien or {}
     for ten, ban in ds_ban.items():
         s_ban = (ban[2] - ban[0]) * (ban[3] - ban[1])
         for i, b in enumerate(boxes):
             tl = ty_le_trong_ban(b, ban)
-            if tl >= 0.3:
+            la_chu = uu_tien.get(ten) == i
+            if tl >= 0.3 or (la_chu and tl >= nguong_chu):
                 s = (b[2] - b[0]) * (b[3] - b[1])
-                cap.append((tl * s / max(1e-6, s + s_ban - tl * s), ten, i))
+                cap.append((tl * s / max(1e-6, s + s_ban - tl * s) + (1.0 if la_chu else 0.0), ten, i))
     ghep, da_dung = {}, set()
     for _, ten, i in sorted(cap, key=lambda c: -c[0]):
         if ten not in ghep and i not in da_dung:
@@ -120,7 +124,7 @@ def tim_nhom(person_boxes, he_so_gan=1.0):
 class GiamSatHanhVi:
     def __init__(self, ds_ban, nguong_giay=3.0, nguoi_tu_tap=3, he_so_gan=1.0, an_han_giay=2.0, giay_nhan_chu=3.0,
                  he_so_qua_gan=0.7, ty_le_phone=0.5, ty_le_phone_yeu=0.6,
-                 chu_ban_dau=None):
+                 chu_ban_dau=None, giay_xac_nhan=1.5):
         # ds_ban: dict ten_ban -> (x1, y1, x2, y2) theo pixel cua khung hinh camera (moi ban = 1 ID co dinh)
         # nguong_giay = 0: bao do ngay khi phat hien (chi phat hien); 600: canh bao sau 10 phut
         # giay_nhan_chu: ngoi lien tuc bao lau thi duoc nhan la "chu ghe"
@@ -137,6 +141,8 @@ class GiamSatHanhVi:
         self.he_so_qua_gan = he_so_qua_gan                    # < 0,7 lan chieu cao nguoi: qua gan nhau
         self.an_han = an_han_giay
         self.giay_nhan_chu = giay_nhan_chu
+        self.giay_xac_nhan = giay_xac_nhan                    # vang mat / tu tap phai keo dai >= 1,5 giay moi hien (bo nhap nhay)
+        self.dem_nhom = BoDem(0, an_han_giay)
         self.chu_ghe = {ten: None for ten in ds_ban}          # ten_ban -> track_id cua chu ghe
         self.dang_ngoi = {ten: (None, 0.0) for ten in ds_ban}  # ten_ban -> (track_id dang ngoi, ngoi tu luc nao)
         # Chi tinh la dung dien thoai khi thay dien thoai o >= 50% so khung trong 2 giay gan nhat (bo lan nhan nham chop tat)
@@ -217,7 +223,9 @@ class GiamSatHanhVi:
         # Tu tap: tinh truoc de biet chu ghe vang mat co dang o trong nhom nao khong
         boxes = [pbox for _, pbox in persons]
         # Nguoi dang ngoi dung ban (moi ban 1 nguoi, moi nguoi 1 ban)
-        ban_nguoi = ghep_ban_nguoi({t: b for t, b in self.ds_ban.items() if t not in self.ngoai_khung}, boxes)
+        vi_tri = {tid: i for i, (tid, _) in enumerate(persons)}
+        uu_tien = {ten: vi_tri[c] for ten, c in self.chu_ghe.items() if c in vi_tri}
+        ban_nguoi = ghep_ban_nguoi({t: b for t, b in self.ds_ban.items() if t not in self.ngoai_khung}, boxes, uu_tien)
         ngoi_ban = set(ban_nguoi.values())
         # (a) Dung quanh ban: nhom >= 3 nguoi gan nhau, trong do >= 2 nguoi KHONG ngoi ban minh
         nhom_lon = [g for g in tim_nhom(boxes, self.he_so_gan)
@@ -233,6 +241,9 @@ class GiamSatHanhVi:
             con = [i for i, (tid, _) in enumerate(persons) if tid in self.nhom_truoc[1]]
             if len(con) >= self.nguoi_tu_tap:
                 nhom_lon = [con]
+        # Nhom phai ton tai >= giay_xac_nhan moi tinh (nguoi di ngang qua nhau thoang qua khong phai tu tap)
+        if self.dem_nhom.cap_nhat(bool(nhom_lon), t) < self.giay_xac_nhan:
+            nhom_lon = []
         kq["nhom_tu_tap"] = [[persons[i][0] for i in g] for g in nhom_lon]
         trong_nhom = {tid for g in kq["nhom_tu_tap"] for tid in g}
 
@@ -262,7 +273,9 @@ class GiamSatHanhVi:
             co_nguoi = tid is not None and (chu is None or tid == chu or chu not in dang_thay)
             g_vang = self.dem_ban[ten].cap_nhat(not co_nguoi, t)
             g_dt = self.dem_phone_ban[ten].cap_nhat(co_nguoi and tid in dang_dung, t)
-            if not co_nguoi:
+            if not co_nguoi and g_vang < self.giay_xac_nhan:  # moi vang < 1,5 giay (cu dong, bi che thoang qua): van tinh dang lam viec
+                tt, giay, dem, viec = "WORKING", 0.0, None, ""
+            elif not co_nguoi:
                 if chu is not None and chu in trong_nhom:
                     tt, viec = "GATHERING", "roi vi tri (tu tap)"
                 else:
@@ -319,7 +332,15 @@ def tao_tracker_reid(duong_dan="botsort_reid.yaml", giu_khung=90):
     return duong_dan
 
 
-def tao_ban_tu_dong(cac_khung, model_nguoi, model_vat, conf=0.35):
+def dang_dung(kp, box, c=0.5):
+    """Nguoi dang DUNG: dui (hong -> dau goi) thang dung, dai >= 20% chieu cao nguoi, it nghieng (ngoi thi dui nam ngang/ngan lai).
+    kp: 17 diem COCO (x, y, do tin cay). Khong thay hong + goi -> khong ket luan (coi nhu dang ngoi, tao ban nhu truoc)."""
+    h = max(1, box[3] - box[1])
+    ben = [(kp[a], kp[b]) for a, b in ((11, 13), (12, 14)) if kp[a][2] >= c and kp[b][2] >= c]
+    return bool(ben) and all((g[1] - hg[1]) >= 0.2 * h and abs(g[0] - hg[0]) < 0.5 * (g[1] - hg[1]) for hg, g in ben)
+
+
+def tao_ban_tu_dong(cac_khung, model_nguoi, model_vat, conf=0.35, model_tu_the=None):
     """Tu khai bao ban khi chua co ban.json, tu vai khung hinh dau. Tra ve (ds_ban, chu_ban_dau).
     - Binh thuong: cho moi nguoi dang ngoi = 1 ban.
     - Thay ro mot cai ban (>= nua so khung) ma nguoi ngoi TACH ra khoi ban, khong dung laptop/ban phim nao
@@ -328,6 +349,10 @@ def tao_ban_tu_dong(cac_khung, model_nguoi, model_vat, conf=0.35):
     H, W = f0.shape[:2]
     r = model_nguoi.predict(f0, classes=[0], conf=conf, verbose=False)[0]
     nguoi = [tuple(b) for b in r.boxes.xyxy.cpu().numpy().astype(int).tolist()]
+    if model_tu_the is not None:      # nguoi dang dung o khung dau (di ngang qua, dung ben cua so) khong co ban
+        rp = model_tu_the.predict(f0, conf=conf, verbose=False)[0]
+        dung = [b for b, k in zip(rp.boxes.xyxy.cpu().numpy().tolist(), rp.keypoints.data.cpu().numpy().tolist()) if dang_dung(k, b)]
+        nguoi = [p for p in nguoi if not any(iou(p, d) > 0.5 for d in dung)]
     ban_that, may = [], []                                    # ban_that: [box, so khung thay]
     for f in cac_khung:
         r = model_vat.predict(f, conf=0.2, verbose=False)[0]
@@ -358,8 +383,8 @@ def tao_ban_tu_dong(cac_khung, model_nguoi, model_vat, conf=0.35):
             da_nhan.add(k)
             ds_ban[ten], chu_ban_dau[ten] = ban_that[k], p
         else:
-            dx, dy = int((p[2] - p[0]) * 0.1), int((p[3] - p[1]) * 0.1)
-            ds_ban[ten] = (max(0, p[0] - dx), max(0, p[1] - dy), min(W, p[2] + dx), min(H, p[3] + dy))
+            dx, dy = int((p[2] - p[0]) * 0.2), int((p[3] - p[1]) * 0.1)      # rong hon 2 ben de xoay ghe / voi tay van trong vung
+            ds_ban[ten] = (max(0, p[0] - dx), max(0, p[1] - dy), min(W, p[2] + dx), min(H, p[3] + int(1.5 * dy)))
     return ds_ban, chu_ban_dau
 
 
