@@ -644,6 +644,10 @@ def ve_len_khung(frame, persons, phones, kq, ds_ban, nguoi_tu_tap=3):
         cv2.rectangle(frame, (x, y - h - 6), (x + w + 6, y), mau, -1)
         cv2.putText(frame, text, (x + 3, y - 4), FONT, co, TRANG, 1, cv2.LINE_AA)
 
+    def hien(ten):
+        # chu tren hinh de tieng Anh cho dong bo: "Ban 1" -> "Desk 1" (ten ban ben trong van la "Ban 1")
+        return ten.replace("Ban ", "Desk ", 1) if ten.startswith("Ban ") else ten
+
     def ten_tt(tt):
         return tt["trang_thai"] + (" + PHONE USAGE" if tt["phone"] else "")
 
@@ -662,7 +666,7 @@ def ve_len_khung(frame, persons, phones, kq, ds_ban, nguoi_tu_tap=3):
             o_ban.add(tt["tid"])
             bx1, by1, bx2, by2 = tt["box"]
             cv2.rectangle(frame, (bx1, by1), (bx2, by2), m, 2)
-        chu = f"{ten} - {ten_tt(tt)}" + (f" {tt['giay']:.0f}s" if tt["trang_thai"] != "WORKING" else "")
+        chu = f"{hien(ten)} - {ten_tt(tt)}" + (f" {tt['giay']:.0f}s" if tt["trang_thai"] != "WORKING" else "")
         nhan(chu, x1, y1, m)
 
     # Nguoi khong ngoi ban: dang di lai / tu tap / dung dien thoai
@@ -671,7 +675,7 @@ def ve_len_khung(frame, persons, phones, kq, ds_ban, nguoi_tu_tap=3):
     for tid, (x1, y1, x2, y2) in persons:
         if tid in o_ban:
             continue
-        ten_nguoi = f"{ghe_cua[tid]} (roi ghe)" if tid in ghe_cua else f"ID {tid}"
+        ten_nguoi = f"{hien(ghe_cua[tid])} (left desk)" if tid in ghe_cua else f"ID {tid}"
         if tid in kq["phone"]:
             m, chu = mau_muc(True, tid in kq["phone_canh_bao"]), f"{ten_nguoi} - PHONE USAGE {kq['phone'][tid]:.0f}s"
         elif tid in trong_nhom:
@@ -701,7 +705,7 @@ def ve_len_khung(frame, persons, phones, kq, ds_ban, nguoi_tu_tap=3):
     dong = [(TRANG, "AI OFFICE MONITORING", False), (TRANG, f"t = {kq['t']:05.1f}s", False)]
     for ten, tt in kq["ban"].items():
         m = XAM if tt["trang_thai"] == "OUT OF VIEW" else mau_muc(tt["trang_thai"] != "WORKING", tt["canh_bao"])
-        dong.append((m, f"{ten} - {ten_tt(tt)}", True))
+        dong.append((m, f"{hien(ten)} - {ten_tt(tt)}", True))
     if kq["nhom_tu_tap"]:
         dong.append((mau_muc(True, kq["tu_tap_canh_bao"]),
                      f"GATHERING - {max(len(g) for g in kq['nhom_tu_tap'])} people", True))
