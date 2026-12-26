@@ -94,10 +94,20 @@ def ghep_ban_nguoi(ds_ban, boxes, uu_tien=None, nguong_chu=0.1):
     return ghep
 
 
-def tim_nhom(person_boxes, he_so_gan=1.0):
+def phan_trong(a, b):
+    """Phan dien tich cua khung NHO hon nam trong khung kia (0..1)."""
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    return w * h / max(1, min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])))
+
+
+def tim_nhom(person_boxes, he_so_gan=1.0, bo_che_khuat=False):
     """Gom nguoi thanh nhom: 2 nguoi 'gan' khi khoang cach tam < he_so_gan * chieu cao box trung binh.
     Dung chieu cao box lam thuoc do de khong phu thuoc do phan giai/khoang cach camera.
-    2 nguoi co chieu cao box chenh tren 2 lan (nguoi dung gan, nguoi o xa camera) -> khong tinh la gan."""
+    2 nguoi co chieu cao box chenh tren 2 lan (nguoi dung gan, nguoi o xa camera) -> khong tinh la gan.
+    bo_che_khuat: khung nho nam >= 60% trong khung kia = nguoi ngoi KHUAT SAU nguoi kia (khac chieu sau, vd ban phia sau,
+    ma-no-canh sau lung) -> khong tinh la gan (26/12, video test6)."""
     n = len(person_boxes)
     cha = list(range(n))
 
@@ -112,6 +122,8 @@ def tim_nhom(person_boxes, he_so_gan=1.0):
             (xi, yi), (xj, yj) = tam(person_boxes[i]), tam(person_boxes[j])
             hi = person_boxes[i][3] - person_boxes[i][1]
             hj = person_boxes[j][3] - person_boxes[j][1]
+            if bo_che_khuat and phan_trong(person_boxes[i], person_boxes[j]) >= 0.6:
+                continue
             if min(hi, hj) >= 0.5 * max(hi, hj) and math.hypot(xi - xj, yi - yj) < he_so_gan * (hi + hj) / 2:
                 cha[goc(i)] = goc(j)
 
@@ -230,11 +242,11 @@ class GiamSatHanhVi:
         ban_nguoi = ghep_ban_nguoi({t: b for t, b in self.ds_ban.items() if t not in self.ngoai_khung}, boxes, uu_tien)
         ngoi_ban = set(ban_nguoi.values())
         # (a) Dung quanh ban: nhom >= 3 nguoi gan nhau, trong do >= 2 nguoi KHONG ngoi ban minh
-        nhom_lon = [g for g in tim_nhom(boxes, self.he_so_gan)
+        nhom_lon = [g for g in tim_nhom(boxes, self.he_so_gan, bo_che_khuat=True)
                     if len(g) >= self.nguoi_tu_tap and sum(i not in ngoi_ban for i in g) >= 2]
         # (b) Qua gan nhau: nhom >= 3 nguoi sat nhau, ke ca dang ngoi
         da_co = {i for g in nhom_lon for i in g}
-        nhom_lon += [g for g in tim_nhom(boxes, self.he_so_qua_gan)
+        nhom_lon += [g for g in tim_nhom(boxes, self.he_so_qua_gan, bo_che_khuat=True)
                      if len(g) >= self.nguoi_tu_tap and not da_co & set(g)]
         # Nhom vua thay bi dut quang (co nguoi bi che khuat nua than): ca nhom con trong hinh thi giu them toi da an_han giay
         if nhom_lon:
