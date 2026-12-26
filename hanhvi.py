@@ -107,7 +107,8 @@ def tim_nhom(person_boxes, he_so_gan=1.0, bo_che_khuat=False):
     Dung chieu cao box lam thuoc do de khong phu thuoc do phan giai/khoang cach camera.
     2 nguoi co chieu cao box chenh tren 2 lan (nguoi dung gan, nguoi o xa camera) -> khong tinh la gan.
     bo_che_khuat: khung nho nam >= 40% trong khung kia = nguoi ngoi KHUAT SAU nguoi kia (khac chieu sau, vd ban phia sau,
-    ma-no-canh sau lung) -> khong tinh la gan (26/12, video test6)."""
+    ma-no-canh sau lung) -> khong tinh la gan (26/12, video test6). Dien tich khung chenh tren 2 lan cung bo: thu tren 10 video
+    da xem bang mat: 4 video tu tap that van bat, 5 video bao nham giam tu 248 xuong 29 khung."""
     n = len(person_boxes)
     cha = list(range(n))
 
@@ -123,6 +124,9 @@ def tim_nhom(person_boxes, he_so_gan=1.0, bo_che_khuat=False):
             hi = person_boxes[i][3] - person_boxes[i][1]
             hj = person_boxes[j][3] - person_boxes[j][1]
             if bo_che_khuat and phan_trong(person_boxes[i], person_boxes[j]) >= 0.4:
+                continue
+            si, sj = dien_tich(person_boxes[i]), dien_tich(person_boxes[j])
+            if bo_che_khuat and min(si, sj) < 0.5 * max(si, sj):      # khac chieu sau: 1 nguoi gan camera, 1 nguoi phia xa
                 continue
             if min(hi, hj) >= 0.5 * max(hi, hj) and math.hypot(xi - xj, yi - yj) < he_so_gan * (hi + hj) / 2:
                 cha[goc(i)] = goc(j)
@@ -581,10 +585,14 @@ def la_vat_de_nham(p, cf, vat, persons):
 
 def chon_phone(cua_minh, cua_goc, vat, persons, conf=0.5):
     """2 model cung quyet dinh. cua_minh: model tu train; cua_goc: YOLO goc (da hoc 80 loai vat) -> deu la [(box, diem)].
-    Nhan 1 dien thoai khi: YOLO goc thay (>= 0.2); HOAC model tu train thay (>= 0.2) va YOLO goc cung hoi thay (>= 0.05);
-    HOAC model tu train rat chac (>= 0.7). Tra ve [(x1, y1, x2, y2, chac)]: chac = 0 thi phai thay lau va dung yen moi tinh."""
-    ung_vien = [(p, cf, int(cf >= 0.5)) for p, cf in cua_goc if cf >= 0.2]
-    for p, cf in cua_minh:
+    Nhan 1 dien thoai khi: YOLO goc chac (>= 0.4); HOAC YOLO goc thay (>= 0.2) va model tu train cung hoi thay (>= 0.1); HOAC model tu train thay (>= 0.2) va YOLO goc cung hoi thay (>= 0.05);
+    HOAC model tu train rat chac (>= 0.7).
+    26/12: truoc day YOLO goc >= 0.2 la nhan luon -> hop den, dien thoai ban bi bao nham. Do tren anh model chua hoc: van phong OA18
+    bao nham 23/80 -> 11/80 (bat dung 36/38 -> 33/38), vat giong dien thoai 9/130 -> 6/130, test_vp bat dung 58/59 (khong doi).
+    cua_minh = None (khong co model tu train): YOLO goc >= 0.2 la nhan. Tra ve [(x1, y1, x2, y2, chac)]: chac = 0 thi phai thay lau va dung yen moi tinh."""
+    ung_vien = [(p, cf, int(cf >= 0.5)) for p, cf in cua_goc
+                if cf >= 0.4 or (cf >= 0.2 and (cua_minh is None or any(c >= 0.1 and iou(p, q) > 0.3 for q, c in cua_minh)))]
+    for p, cf in cua_minh or []:
         ho_tro = max([c for q, c in cua_goc if iou(p, q) > 0.3], default=0)
         if (cf >= 0.2 and ho_tro >= 0.05) or cf >= 0.7:
             ung_vien.append((p, cf, int(cf >= conf and ho_tro >= 0.05)))
@@ -679,13 +687,13 @@ def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_r
                 ds.append((r.names[c].lower(), (box[0] + a, box[1] + b, box[2] + a, box[3] + b), cf))
         return ds
 
-    cua_minh = [(p, cf) for ten, p, cf in (chay(model_phone, 0.2 if model_vat is not None else conf, imgsz) if model_phone is not None else [])
+    cua_minh = [(p, cf) for ten, p, cf in (chay(model_phone, 0.1 if model_vat is not None else conf, imgsz) if model_phone is not None else [])
                 if ten in TEN_PHONE]
     if model_vat is None:
         ra = [tuple(p) + (1,) for p, _ in cua_minh]
     else:
         thay = chay(model_vat, 0.05, imgsz_vat or imgsz)
-        ra = chon_phone(cua_minh, [(p, cf) for ten, p, cf in thay if ten in TEN_PHONE],
+        ra = chon_phone(cua_minh if model_phone is not None else None, [(p, cf) for ten, p, cf in thay if ten in TEN_PHONE],
                         [(ten, p) for ten, p, cf in thay if cf >= 0.25], persons, conf)
     return loc_theo_tay(ra, model_tay, net, q, persons, mo_rong) if model_tay is not None and ra else ra
 
