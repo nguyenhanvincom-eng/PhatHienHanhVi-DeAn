@@ -140,7 +140,7 @@ def tim_nhom(person_boxes, he_so_gan=1.0, bo_che_khuat=False):
 class GiamSatHanhVi:
     def __init__(self, ds_ban, nguong_giay=3.0, nguoi_tu_tap=3, he_so_gan=1.0, an_han_giay=2.0, giay_nhan_chu=3.0,
                  he_so_qua_gan=0.7, ty_le_phone=0.5, ty_le_phone_yeu=0.6,
-                 chu_ban_dau=None, giay_xac_nhan=1.5):
+                 chu_ban_dau=None, giay_xac_nhan=1.5, giay_giu_phone=2.0):
         # ds_ban: dict ten_ban -> (x1, y1, x2, y2) theo pixel cua khung hinh camera (moi ban = 1 ID co dinh)
         # nguong_giay = 0: bao do ngay khi phat hien (chi phat hien); 600: canh bao sau 10 phut
         # giay_nhan_chu: ngoi lien tuc bao lau thi duoc nhan la "chu ghe"
@@ -166,6 +166,8 @@ class GiamSatHanhVi:
         self.ty_le_phone = ty_le_phone
         self.ty_le_phone_yeu = ty_le_phone_yeu
         self.ls_phone = {}                                    # track_id -> deque (t, co dien thoai chac chan, [box dien thoai])
+        self.giay_giu_phone = giay_giu_phone
+        self.phone_giu = {}                                   # track_id -> lan cuoi con thay dien thoai (ke ca mo mo)
         self.dem_phone = {}                                   # track_id -> BoDem (nguoi KHONG ngoi ban)
         self.dem_ban = {ten: BoDem(nguong_giay, an_han_giay) for ten in ds_ban}       # chu ghe vang mat
         self.dang_vang = {ten: False for ten in ds_ban}      # trang thai vang dang hien (co vung dem de khong nhap nhay)
@@ -202,6 +204,21 @@ class GiamSatHanhVi:
         self.ls_phone = {k: q for k, q in self.ls_phone.items() if t - q[-1][0] <= 2.0}
         return giu
 
+    def giu_trang_thai(self, t, dang_dung, thay_mo, dang_thay):
+        """Da xac nhan dang dung dien thoai: con thay mo mo (hoac moi mat < giay_giu_phone giay) thi van la dang dung.
+        Nho vay tay che dien thoai vai giay khong lam trang thai nhay ve WORKING roi dem lai tu dau (26/12, video test6)."""
+        for tid in dang_thay:
+            if tid in dang_dung:
+                self.phone_giu[tid] = t
+            elif tid in self.phone_giu:
+                if t - self.phone_giu[tid] > self.giay_giu_phone:
+                    del self.phone_giu[tid]
+                    continue
+                if tid in thay_mo:
+                    self.phone_giu[tid] = t
+                dang_dung.add(tid)
+        return dang_dung
+
     def o_cung_cho(self, q):
         can = self.ty_le_phone_yeu * len(q)
         if sum(bool(bs) for _, _, bs in q) < can:
@@ -225,17 +242,20 @@ class GiamSatHanhVi:
                 self.chu_ghe[ten] = gan[0]
                 del self.chu_ban_dau[ten]
         self.phone_truoc = [x for x in self.phone_truoc if t - x[0] <= 1.0]
-        moi = []
+        moi, thay_mo = [], set()
         hop = dict(persons)
         for ph in phones:
             # so thu 6 (neu co): track_id nguoi co tay / tai sat dien thoai (xem cam_tren_tay) -> chinh nguoi do dang dung
             tid = ph[5] if len(ph) > 5 and ph[5] in hop else self.ai_giu_phone(t, ph[:4], persons)
-            if tid is not None:
+            if tid is not None and len(ph) > 4 and ph[4] < 0:
+                thay_mo.add(tid)
+            elif tid is not None:
                 moi.append((t, tuple(ph[:4]), tid))
                 cua_nguoi.setdefault(tid, []).append((tuple(ph[:4]), len(ph) < 5 or bool(ph[4])))
         self.phone_truoc += moi
         dang_thay = {tid for tid, _ in persons}
         dang_dung = self.loc_chop_tat(t, cua_nguoi, dang_thay)
+        dang_dung = self.giu_trang_thai(t, dang_dung, thay_mo | set(cua_nguoi), dang_thay)
         kq["phone_box"] = [b for tid in dang_dung for b, _ in cua_nguoi.get(tid, [])]     # chi ve dien thoai da xac nhan
 
         # Tu tap: tinh truoc de biet chu ghe vang mat co dang o trong nhom nao khong
@@ -388,32 +408,43 @@ def tao_ban_tu_dong(cac_khung, model_nguoi, model_vat, conf=0.25, model_tu_the=N
     # 26/12: gop nguoi thay trong TAT CA cac khung dau (truoc day chi khung dau -> ai bi sot o khung do khong bao gio co ban).
     # imgsz: co anh tim nguoi (notebook tu chon 640/1280). Giu nguoi thay o >= 40% so khung; dang DUNG o phan lon so khung thi bo.
     # 2 khung trung nhau (>= 70% khung nho nam trong khung to: ca nguoi + nua tren) -> 1 ban, giu khung thay nhieu khung hon.
-    cum = []                                                  # [cac box, so khung dung]
+    cum = []                                                  # [cac box, so khung dung, cac do tin]
     for f in cac_khung:
         r = model_nguoi.predict(f, classes=[0], conf=conf, imgsz=imgsz, verbose=False)[0]
         hop = [tuple(b) for b in r.boxes.xyxy.cpu().numpy().astype(int).tolist()]
+        tin = r.boxes.conf.cpu().numpy().tolist()
         dung = []
         if model_tu_the is not None:      # nguoi dang dung (di ngang qua, dung ben cua so) khong co ban
             rp = model_tu_the.predict(f, conf=conf, imgsz=imgsz, verbose=False)[0]
             dung = [b for b, k in zip(rp.boxes.xyxy.cpu().numpy().tolist(), rp.keypoints.data.cpu().numpy().tolist()) if dang_dung(k, b)]
         da = set()
-        for b in hop:
+        for b, cf in zip(hop, tin):
             k = max(((iou(c[0][-1], b), k) for k, c in enumerate(cum) if k not in da), default=(0, None))
             k = k[1] if k[0] > 0.3 else None
             if k is None:
-                cum.append([[b], 0]); k = len(cum) - 1
+                cum.append([[b], 0, [cf]]); k = len(cum) - 1
             else:
-                cum[k][0].append(b)
+                cum[k][0].append(b); cum[k][2].append(cf)
             da.add(k)
             cum[k][1] += any(iou(b, d) > 0.5 for d in dung)
     def trong(a, b):      # phan dien tich khung nho hon nam trong khung kia
         w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
         return 0 if w <= 0 or h <= 0 else w * h / max(1, min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])))
+    def trung(a, q, n_khung, tin_a):
+        # Khung a nam trong khung q: cung 1 nguoi bi ve 2 khung (be ngang gan nhu nhau) hay 2 nguoi ngoi che nhau?
+        # Nguoi ngoi khuat thi be ngang khac han, thay ro (diem >= 0,75) va lien tuc -> van co ban rieng (26/12, video 13536405)
+        if trong(a, q) < 0.7:
+            return False
+        ngang = (min(a[2], q[2]) - max(a[0], q[0])) / max(1, max(a[2], q[2]) - min(a[0], q[0]))
+        return ngang >= 0.6 or sorted(tin_a)[len(tin_a) // 2] < 0.75 or n_khung < 0.8 * len(cac_khung)
     nguoi = []
-    for boxes, n_dung in sorted(cum, key=lambda c: -len(c[0])):
-        if len(boxes) >= 0.4 * len(cac_khung) and n_dung <= len(boxes) / 2:
+    for boxes, n_dung, tin_c in sorted(cum, key=lambda c: -len(c[0])):
+        # nguoi dang DI (tam khung doi > nua be ngang trong 3 giay dau) khong phai nguoi ngoi ban (26/12, video test.2: ban ma "ABSENT")
+        di = math.dist(tam(boxes[0]), tam(boxes[-1])) > 0.5 * min(boxes[0][2] - boxes[0][0], boxes[-1][2] - boxes[-1][0])
+        if len(boxes) >= 0.4 * len(cac_khung) and n_dung <= len(boxes) / 2 and not di:
             b = tuple(int(sorted(v)[len(v) // 2]) for v in zip(*boxes))      # box trung vi
-            if all(trong(b, q) < 0.7 for q in nguoi):
+            # nguoi be xiu o tit phia sau (cao < 7% khung hinh, vd chi lo cai dau): khong du ro de theo doi -> khong tao ban
+            if b[3] - b[1] >= 0.07 * H and not any(trung(b, q, len(boxes), tin_c) for q in nguoi):
                 nguoi.append(b)
     nguoi.sort(key=lambda p: (p[0], p[1]))
     ban_that, may = [], []                                    # ban_that: [box, so khung thay]
@@ -585,21 +616,24 @@ def la_vat_de_nham(p, cf, vat, persons):
 
 def chon_phone(cua_minh, cua_goc, vat, persons, conf=0.5):
     """2 model cung quyet dinh. cua_minh: model tu train; cua_goc: YOLO goc (da hoc 80 loai vat) -> deu la [(box, diem)].
-    Nhan 1 dien thoai khi: YOLO goc chac (>= 0.4); HOAC YOLO goc thay (>= 0.2) va model tu train cung hoi thay (>= 0.1); HOAC model tu train thay (>= 0.2) va YOLO goc cung hoi thay (>= 0.05);
-    HOAC model tu train rat chac (>= 0.7).
-    26/12: truoc day YOLO goc >= 0.2 la nhan luon -> hop den, dien thoai ban bi bao nham. Do tren anh model chua hoc: van phong OA18
-    bao nham 23/80 -> 11/80 (bat dung 36/38 -> 33/38), vat giong dien thoai 9/130 -> 6/130, test_vp bat dung 58/59 (khong doi).
+    Nhan 1 dien thoai khi: YOLO goc chac (>= 0.5); HOAC YOLO goc thay (>= 0.2) va model tu train cung hoi thay (>= 0.1); HOAC model tu train thay (>= 0.2) va YOLO goc cung hoi thay (>= 0.05);
+    HOAC model tu train chac (>= conf, mac dinh 0.5).
+    26/12: truoc day YOLO goc >= 0.2 la nhan luon -> hop den, dien thoai ban bi bao nham. Xem so do trong CLAUDE.md (26/12).
     cua_minh = None (khong co model tu train): YOLO goc >= 0.2 la nhan. Tra ve [(x1, y1, x2, y2, chac)]: chac = 0 thi phai thay lau va dung yen moi tinh."""
     ung_vien = [(p, cf, int(cf >= 0.5)) for p, cf in cua_goc
-                if cf >= 0.4 or (cf >= 0.2 and (cua_minh is None or any(c >= 0.1 and iou(p, q) > 0.3 for q, c in cua_minh)))]
+                if cf >= 0.5 or (cf >= 0.2 and (cua_minh is None or any(c >= 0.1 and iou(p, q) > 0.3 for q, c in cua_minh)))]
     for p, cf in cua_minh or []:
         ho_tro = max([c for q, c in cua_goc if iou(p, q) > 0.3], default=0)
-        if (cf >= 0.2 and ho_tro >= 0.05) or cf >= 0.7:
+        if (cf >= 0.2 and ho_tro >= 0.05) or cf >= conf:
             ung_vien.append((p, cf, int(cf >= conf and ho_tro >= 0.05)))
     giu = []
     for p, cf, chac in sorted(ung_vien, key=lambda z: (-z[2], -z[1])):
         if all(iou(p, q[:4]) <= 0.4 for q in giu) and not la_vat_de_nham(p, cf, vat, persons):
             giu.append(tuple(p) + (chac,))
+    # chac = -1: chi thay mo mo (tay che bot dien thoai) -> KHONG dung de bao moi, chi de giu trang thai da xac nhan
+    for p, cf in sorted([(p, c) for p, c in cua_minh or [] if c >= 0.2] + [(p, c) for p, c in cua_goc if c >= 0.1], key=lambda z: -z[1]):
+        if all(iou(p, q[:4]) <= 0.4 for q in giu) and not la_vat_de_nham(p, cf, vat, persons):
+            giu.append(tuple(p) + (-1,))
     return giu
 
 
@@ -622,12 +656,14 @@ def cam_tren_tay(ph, kp, person_box, k_tay=1.0, k_dau=0.8, c=0.3):
     return min([d / (k_tay * s + co) for d in tay] + [d / (k_dau * s + co) for d in dau])
 
 
-def loc_theo_tay(phones, model_tay, net, q, persons, mo_rong=0.1, imgsz=320):
+def loc_theo_tay(phones, model_tay, net, q, persons, mo_rong=0.1, imgsz=320, chu_cua=None):
     """Bo dien thoai nam tren ban / khong ai cam (vd hop den, so, chuot): chay YOLO pose tren anh cat nhung nguoi
     co dien thoai trong vung minh. Giu dien thoai sat tay hoac dau cua mot nguoi (them track_id nguoi do vao cuoi);
-    khong thay tay va dau cua ai -> giu nguyen (khong ket luan duoc)."""
+    khong thay tay va dau cua ai -> giu nguyen (khong ket luan duoc).
+    chu_cua: moi dien thoai -> tap track_id nhung nguoi co the la chu (thay no trong anh cat cua chinh ho)."""
+    chu_cua = chu_cua or [{tid for tid, _ in persons} for _ in phones]
     H, W = net.shape[0] / q, net.shape[1] / q
-    can = [(tid, b) for tid, b in persons if any(phone_thuoc_nguoi(p[:4], b) for p in phones)]
+    can = [(tid, b) for tid, b in persons if any(tid in c and phone_thuoc_nguoi(p[:4], b, 0.25) for p, c in zip(phones, chu_cua))]
     if not can:
         return phones
     crops, meta = [], []
@@ -647,13 +683,13 @@ def loc_theo_tay(phones, model_tay, net, q, persons, mo_rong=0.1, imgsz=320):
             kps.append((tid, box, [(x / q + a, y / q + b, cf) for (x, y), cf in
                                    zip(r.keypoints.xy[j].tolist(), r.keypoints.conf[j].tolist())]))
     giu = []
-    for p in phones:
-        xet = [(cam_tren_tay(p[:4], kp, box), tid) for tid, box, kp in kps if phone_thuoc_nguoi(p[:4], box)]
+    for p, c in zip(phones, chu_cua):
+        xet = [(cam_tren_tay(p[:4], kp, box), tid) for tid, box, kp in kps if tid in c and phone_thuoc_nguoi(p[:4], box, 0.25)]
         cam = [(m, tid) for m, tid in xet if m is not None and m <= 1]
         if cam:
             giu.append(tuple(p[:5]) + (min(cam)[1],))        # nhieu nguoi cung gan: chu la nguoi co tay sat nhat
         elif all(m is None for m, _ in xet):
-            giu.append(tuple(p[:5]))
+            giu.append(tuple(p[:5]) + ((min(c),) if len(c) == 1 else ()))
     return giu
 
 
@@ -665,37 +701,75 @@ def tim_phone_trong_nguoi(model_phone, frame, persons, imgsz=320, conf=0.5, mo_r
     khung_net: cung khung hinh nhung do phan giai cao hon -> cat nguoi tu day, nguoi ngoi xa van ro dien thoai.
     imgsz_vat: co anh cho YOLO goc (mac dinh = imgsz; 640 nhin ro hon nhung cham hon).
     model_tay: YOLO pose (yolo11n-pose) -> chi giu dien thoai dang cam tren tay / sat tai (xem loc_theo_tay).
+    Nguoi NHO trong hinh (canh dai < 250 px tren khung net): cat rong 25% va phong len 640 px, dien thoai ~15 px moi thay duoc (26/12, test6).
+    Nguoi co binh thuong giu 320 px: phong 640 cho tat ca lam bao nham tang gap doi.
     model_phone = None: chi dung YOLO goc. Khong co model_vat: chi dung model tu train, nguong conf."""
     H, W = frame.shape[:2]
     net = frame if khung_net is None else khung_net
     q = net.shape[1] / W
-    crops, goc = [], []
-    for _, (x1, y1, x2, y2) in persons:
-        dx, dy = int((x2 - x1) * mo_rong), int((y2 - y1) * mo_rong)
+    crops, goc, nho, chu = [], [], [], []
+    for tid, (x1, y1, x2, y2) in persons:
+        la_nho = max(x2 - x1, y2 - y1) * q < 250
+        le = max(mo_rong, 0.25) if la_nho else mo_rong
+        dx, dy = int((x2 - x1) * le), int((y2 - y1) * le)
         a, b, c, d = max(0, x1 - dx), max(0, y1 - dy), min(W, x2 + dx), min(H, y2 + dy)
         if c - a >= 8 and d - b >= 8:
             crops.append(net[int(b * q):int(d * q), int(a * q):int(c * q)])
             goc.append((a, b))
+            nho.append(la_nho)
+            chu.append((tid, (x1, y1, x2, y2)))
     if not crops:
         return []
 
     def chay(model, nguong, imgsz):
-        ds = []
-        for r, (a, b) in zip(model.predict(crops, imgsz=imgsz, conf=nguong, verbose=False), goc):
-            for box, c, cf in zip((r.boxes.xyxy.cpu().numpy() / q).round().astype(int).tolist(), r.boxes.cls.cpu().numpy().astype(int).tolist(),
-                                  r.boxes.conf.cpu().numpy().tolist()):
-                ds.append((r.names[c].lower(), (box[0] + a, box[1] + b, box[2] + a, box[3] + b), cf))
+        """Tra ve [danh sach (ten, box, diem)] theo tung anh cat."""
+        ds = [[] for _ in crops]
+        for co, loai in ((imgsz, False), (max(640, imgsz), True)):
+            i = [k for k in range(len(crops)) if nho[k] == loai]
+            for k, r in zip(i, model.predict([crops[k] for k in i], imgsz=co, conf=nguong, verbose=False) if i else []):
+                a, b = goc[k]
+                for box, c, cf in zip((r.boxes.xyxy.cpu().numpy() / q).round().astype(int).tolist(), r.boxes.cls.cpu().numpy().astype(int).tolist(),
+                                      r.boxes.conf.cpu().numpy().tolist()):
+                    ds[k].append((r.names[c].lower(), (box[0] + a, box[1] + b, box[2] + a, box[3] + b), cf))
         return ds
 
-    cua_minh = [(p, cf) for ten, p, cf in (chay(model_phone, 0.1 if model_vat is not None else conf, imgsz) if model_phone is not None else [])
-                if ten in TEN_PHONE]
+    rong = [[] for _ in crops]
+    cua_minh = [[(p, cf) for ten, p, cf in ds if ten in TEN_PHONE]
+                for ds in (chay(model_phone, 0.1 if model_vat is not None else conf, imgsz) if model_phone is not None else rong)]
+    # 26/12 (video 13536405): xet RIENG anh cat cua tung nguoi. Vat chi hien ro trong anh cat cua nguoi ngoi canh thi khong tinh cho nguoi nay.
+    nhan = []                                                 # [(x1, y1, x2, y2, chac), track_id]
     if model_vat is None:
-        ra = [tuple(p) + (1,) for p, _ in cua_minh]
+        nhan = [(tuple(p) + (1,), chu[k][0]) for k, ds in enumerate(cua_minh) for p, _ in ds]
     else:
         thay = chay(model_vat, 0.05, imgsz_vat or imgsz)
-        ra = chon_phone(cua_minh if model_phone is not None else None, [(p, cf) for ten, p, cf in thay if ten in TEN_PHONE],
-                        [(ten, p) for ten, p, cf in thay if cf >= 0.25], persons, conf)
-    return loc_theo_tay(ra, model_tay, net, q, persons, mo_rong) if model_tay is not None and ra else ra
+        cua_goc = [[(p, cf) for ten, p, cf in ds if ten in TEN_PHONE] for ds in thay]
+        # Camera nhin tu tren xuong: nguoi ngoi "lon nguoc" so voi anh YOLO da hoc -> voi nguoi nho, xoay anh 180 do tim them 1 lan.
+        # Nguong 0,4: tren 210 anh khong co dien thoai khong bao nham lan nao (26/12, video test.2)
+        i = [k for k in range(len(crops)) if nho[k]]
+        for k, r in zip(i, model_vat.predict([crops[k][::-1, ::-1].copy() for k in i], imgsz=640, conf=0.4, verbose=False) if i else []):
+            h, w = crops[k].shape[:2]
+            for (x1, y1, x2, y2), c, cf in zip(r.boxes.xyxy.tolist(), r.boxes.cls.tolist(), r.boxes.conf.tolist()):
+                if r.names[int(c)].lower() in TEN_PHONE:
+                    cua_goc[k].append((tuple(int(round(z / q)) + o for z, o in zip((w - x2, h - y2, w - x1, h - y1), goc[k] * 2)), max(cf, 0.5)))
+        for k, ds in enumerate(thay):
+            minh = cua_minh[k]
+            if nho[k]:        # goc man hinh may tinh lo ra sau dau hay bi model tu train tuong la dien thoai ap tai (26/12, test.mp4)
+                man = [p for ten, p, cf in ds if ten in ("tv", "laptop") and cf >= 0.1]
+                minh = [(p, cf) for p, cf in minh if not any(ty_le_trong_ban(p, m) >= 0.8 and dien_tich(m) >= 1.3 * dien_tich(p) for m in man)]
+            nhan += [(p, chu[k][0]) for p in chon_phone(minh if model_phone is not None else None, cua_goc[k],
+                                                        [(ten, p) for ten, p, cf in ds if cf >= 0.25], [chu[k]], conf)]
+    # Cung 1 dien thoai thay trong anh cat cua nhieu nguoi -> gop lai, nho nhung nguoi co the la chu
+    ra, chu_cua = [], []
+    for p, tid in sorted(nhan, key=lambda z: -z[0][4]):
+        # lan thay mo mo (chac = -1) cua nguoi nay khong duoc gop vao lan thay ro cua nguoi khac -> khong bi gan nham chu
+        k = next((k for k, x in enumerate(ra) if iou(x[:4], p[:4]) > 0.4 and (x[4] < 0) == (p[4] < 0)), None)
+        if k is None:
+            ra.append(p); chu_cua.append({tid})
+        else:
+            chu_cua[k].add(tid)
+    if model_tay is not None and ra:
+        return loc_theo_tay(ra, model_tay, net, q, persons, mo_rong, chu_cua=chu_cua)
+    return [p + (min(c),) if len(c) == 1 else p for p, c in zip(ra, chu_cua)]
 
 
 def ve_len_khung(frame, persons, phones, kq, ds_ban, nguoi_tu_tap=3):
