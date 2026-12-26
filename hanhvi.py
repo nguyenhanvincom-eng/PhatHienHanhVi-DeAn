@@ -152,6 +152,7 @@ class GiamSatHanhVi:
         self.ls_phone = {}                                    # track_id -> deque (t, co dien thoai chac chan, [box dien thoai])
         self.dem_phone = {}                                   # track_id -> BoDem (nguoi KHONG ngoi ban)
         self.dem_ban = {ten: BoDem(nguong_giay, an_han_giay) for ten in ds_ban}       # chu ghe vang mat
+        self.ls_vang = {ten: deque() for ten in ds_ban}       # (t, vang?) trong 2 giay gan nhat: YOLO mat dau tung nhip ngan != roi ban
         self.dem_phone_ban = {ten: BoDem(nguong_giay, an_han_giay) for ten in ds_ban}
         self.dem_tu_tap = BoDem(nguong_giay, an_han_giay)
 
@@ -272,6 +273,17 @@ class GiamSatHanhVi:
                 continue
             co_nguoi = tid is not None and (chu is None or tid == chu or chu not in dang_thay)
             g_vang = self.dem_ban[ten].cap_nhat(not co_nguoi, t)
+            # 26/12: nguoi ngoi nho/bi che, YOLO mat dau tung nhip ~0,5 s xen ke luc thay -> bo dem cu cong don thanh ABSENT sai.
+            # Chi coi la vang khi >= 70% thoi gian 2 giay gan nhat khong thay; con thay phan lon thoi gian thi xoa bo dem.
+            lv = self.ls_vang[ten]
+            lv.append((t, not co_nguoi))
+            while lv and t - lv[0][0] > 2.0:
+                lv.popleft()
+            ty_le_vang = sum(v for _, v in lv) / len(lv)
+            if co_nguoi and ty_le_vang < 0.3:
+                self.dem_ban[ten].bat_dau = self.dem_ban[ten].lan_cuoi_thay = None
+            if not co_nguoi and ty_le_vang < 0.7:
+                g_vang = 0.0
             g_dt = self.dem_phone_ban[ten].cap_nhat(co_nguoi and tid in dang_dung, t)
             if not co_nguoi and g_vang < self.giay_xac_nhan:  # moi vang < 1,5 giay (cu dong, bi che thoang qua): van tinh dang lam viec
                 tt, giay, dem, viec = "WORKING", 0.0, None, ""
