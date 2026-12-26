@@ -36,13 +36,17 @@ Cảnh báo khi hành vi kéo dài quá `NGUONG_GIAY` (0 = chỉ phát hiện, 6
 |---|---|
 | **FPI-Det** — Gao et al., *FPI-Det: a face–phone Interaction Dataset for phone-use detection and understanding*, arXiv:2509.09111 ([GitHub](https://github.com/KvCgRv/FPI-Det), giấy phép MIT) | 22.879 ảnh camera giám sát, khoảng 8.600 điện thoại gán nhãn |
 | **COCO 2017** — [cocodataset.org](https://cocodataset.org) | Người cầm điện thoại đời thường và mẫu dễ nhầm (laptop, sách, cốc...); phần `val2017` chỉ dùng để đánh giá trên ảnh lạ |
-| **Ảnh văn phòng tạo bằng AI** (LCM Dreamshaper v7), gán nhãn tự động bằng **Grounding DINO** | Phủ đều 8 góc camera × 5 tình huống (dùng điện thoại, vật dễ nhầm, làm việc, tụ tập, ghế trống) |
+| **Ảnh văn phòng** cắt từ video miễn phí [Pexels](https://www.pexels.com) (nguồn từng video: `vp_video/nguon_video.csv` trong kho dữ liệu), **nhãn duyệt tay từng ảnh** | Văn phòng thật, nhiều góc camera; hơn 50% tập train; tập đánh giá `test_vp` |
+| **OA18** — Chawky et al., *OA18: A New Office Actions Benchmark*, ICICIS 2019 (Kaggle) | Video văn phòng thật, camera cố định; kho chỉ lưu nhãn đã duyệt, notebook tự tải video; tập đánh giá `test_oa` |
+| **Open Images V7** — [storage.googleapis.com/openimages](https://storage.googleapis.com/openimages/web/index.html) | Mẫu dễ nhầm: người cầm sổ, sách, hộp, máy tính bảng...; tập `test_nham` để đếm báo nhầm |
+
+Ảnh văn phòng tạo bằng AI và nhãn gán tự động (Grounding DINO) **không dùng** để huấn luyện: soát tay thấy gần như không có người cầm điện thoại, người bị méo, nhãn sai.
 
 ## Tệp trong kho
 
 - `PhatHienHanhVi_Final.ipynb` — **notebook chính để chạy**: 10 bước, mỗi bước có giải thích "Code làm gì và tại sao" và "Insight". Tải dữ liệu có sẵn, không tạo ảnh; huấn luyện nếu kho chưa có model.
 - `PhatHienHanhVi_TestVideo.ipynb` — thử nhanh: đưa video vào, nhận kết quả 3 hành vi (dùng model tự huấn luyện nếu kho dữ liệu có, chưa có thì dùng YOLO gốc).
-- `PhatHienHanhVi_Colab.ipynb` — notebook tạo dữ liệu (V3): tạo ảnh AI, gán nhãn tự động, huấn luyện rồi đẩy lên kho dữ liệu. Chỉ chủ kho dùng (cần token GitHub).
+- `PhatHienHanhVi_Colab.ipynb` — notebook tạo dữ liệu (V3, bản cũ): tạo ảnh AI, gán nhãn tự động, huấn luyện rồi đẩy lên kho dữ liệu. Chỉ chủ kho dùng (cần token GitHub); ảnh AI hiện không còn dùng để huấn luyện.
 - `hanhvi.py` — logic 3 hành vi, chủ ghế, vẽ màn hình giám sát (dùng chung cho Colab và máy chạy camera).
 - `chay_camera.py` — chạy trực tiếp từ webcam/camera IP trên máy cấu hình yếu:
   `python chay_camera.py --model nguoi.onnx --model-phone phone.onnx --source 0 --ban ban.json --nguong 600`
