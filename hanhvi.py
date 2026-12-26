@@ -106,7 +106,7 @@ def tim_nhom(person_boxes, he_so_gan=1.0, bo_che_khuat=False):
     """Gom nguoi thanh nhom: 2 nguoi 'gan' khi khoang cach tam < he_so_gan * chieu cao box trung binh.
     Dung chieu cao box lam thuoc do de khong phu thuoc do phan giai/khoang cach camera.
     2 nguoi co chieu cao box chenh tren 2 lan (nguoi dung gan, nguoi o xa camera) -> khong tinh la gan.
-    bo_che_khuat: khung nho nam >= 60% trong khung kia = nguoi ngoi KHUAT SAU nguoi kia (khac chieu sau, vd ban phia sau,
+    bo_che_khuat: khung nho nam >= 40% trong khung kia = nguoi ngoi KHUAT SAU nguoi kia (khac chieu sau, vd ban phia sau,
     ma-no-canh sau lung) -> khong tinh la gan (26/12, video test6)."""
     n = len(person_boxes)
     cha = list(range(n))
@@ -122,7 +122,7 @@ def tim_nhom(person_boxes, he_so_gan=1.0, bo_che_khuat=False):
             (xi, yi), (xj, yj) = tam(person_boxes[i]), tam(person_boxes[j])
             hi = person_boxes[i][3] - person_boxes[i][1]
             hj = person_boxes[j][3] - person_boxes[j][1]
-            if bo_che_khuat and phan_trong(person_boxes[i], person_boxes[j]) >= 0.6:
+            if bo_che_khuat and phan_trong(person_boxes[i], person_boxes[j]) >= 0.4:
                 continue
             if min(hi, hj) >= 0.5 * max(hi, hj) and math.hypot(xi - xj, yi - yj) < he_so_gan * (hi + hj) / 2:
                 cha[goc(i)] = goc(j)
