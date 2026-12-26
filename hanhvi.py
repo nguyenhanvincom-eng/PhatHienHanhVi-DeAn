@@ -152,6 +152,7 @@ class GiamSatHanhVi:
         self.ls_phone = {}                                    # track_id -> deque (t, co dien thoai chac chan, [box dien thoai])
         self.dem_phone = {}                                   # track_id -> BoDem (nguoi KHONG ngoi ban)
         self.dem_ban = {ten: BoDem(nguong_giay, an_han_giay) for ten in ds_ban}       # chu ghe vang mat
+        self.dang_vang = {ten: False for ten in ds_ban}      # trang thai vang dang hien (co vung dem de khong nhap nhay)
         self.ls_vang = {ten: deque() for ten in ds_ban}       # (t, vang?) trong 2 giay gan nhat: YOLO mat dau tung nhip ngan != roi ban
         self.dem_phone_ban = {ten: BoDem(nguong_giay, an_han_giay) for ten in ds_ban}
         self.dem_tu_tap = BoDem(nguong_giay, an_han_giay)
@@ -280,9 +281,16 @@ class GiamSatHanhVi:
             while lv and t - lv[0][0] > 2.0:
                 lv.popleft()
             ty_le_vang = sum(v for _, v in lv) / len(lv)
-            if co_nguoi and ty_le_vang < 0.3:
-                self.dem_ban[ten].bat_dau = self.dem_ban[ten].lan_cuoi_thay = None
-            if not co_nguoi and ty_le_vang < 0.7:
+            # Vung dem: vang >= 70% -> hien vang; thay lai >= nua thoi gian (vang <= 50%) -> het vang; o giua giu nguyen trang thai cu
+            if ty_le_vang <= 0.5:
+                self.dang_vang[ten] = False
+                if co_nguoi:
+                    self.dem_ban[ten].bat_dau = self.dem_ban[ten].lan_cuoi_thay = None
+            elif ty_le_vang >= 0.7 and g_vang >= self.giay_xac_nhan:
+                self.dang_vang[ten] = True
+            if self.dang_vang[ten] and co_nguoi:          # vua thay lai thoang qua: van tinh vang, giu box cu de ve
+                co_nguoi, g_vang = False, self.dem_ban[ten].thoi_gian(t)
+            elif not self.dang_vang[ten] and not co_nguoi:
                 g_vang = 0.0
             g_dt = self.dem_phone_ban[ten].cap_nhat(co_nguoi and tid in dang_dung, t)
             if not co_nguoi and g_vang < self.giay_xac_nhan:  # moi vang < 1,5 giay (cu dong, bi che thoang qua): van tinh dang lam viec
@@ -348,23 +356,50 @@ def dang_dung(kp, box, c=0.5):
     """Nguoi dang DUNG: dui (hong -> dau goi) thang dung, dai >= 20% chieu cao nguoi, it nghieng (ngoi thi dui nam ngang/ngan lai).
     kp: 17 diem COCO (x, y, do tin cay). Khong thay hong + goi -> khong ket luan (coi nhu dang ngoi, tao ban nhu truoc)."""
     h = max(1, box[3] - box[1])
+    if h < 1.5 * max(1, box[2] - box[0]):     # 26/12: khung khong cao (camera nhin tu tren xuong, nguoi ngoi) -> khong phai dang dung
+        return False
     ben = [(kp[a], kp[b]) for a, b in ((11, 13), (12, 14)) if kp[a][2] >= c and kp[b][2] >= c]
     return bool(ben) and all((g[1] - hg[1]) >= 0.2 * h and abs(g[0] - hg[0]) < 0.5 * (g[1] - hg[1]) for hg, g in ben)
 
 
-def tao_ban_tu_dong(cac_khung, model_nguoi, model_vat, conf=0.35, model_tu_the=None):
+def tao_ban_tu_dong(cac_khung, model_nguoi, model_vat, conf=0.25, model_tu_the=None, imgsz=640):
     """Tu khai bao ban khi chua co ban.json, tu vai khung hinh dau. Tra ve (ds_ban, chu_ban_dau).
     - Binh thuong: cho moi nguoi dang ngoi = 1 ban.
     - Thay ro mot cai ban (>= nua so khung) ma nguoi ngoi TACH ra khoi ban, khong dung laptop/ban phim nao
       -> ban la cai ban do, nguoi nay da roi vi tri ngay tu dau."""
     f0 = cac_khung[0]
     H, W = f0.shape[:2]
-    r = model_nguoi.predict(f0, classes=[0], conf=conf, verbose=False)[0]
-    nguoi = [tuple(b) for b in r.boxes.xyxy.cpu().numpy().astype(int).tolist()]
-    if model_tu_the is not None:      # nguoi dang dung o khung dau (di ngang qua, dung ben cua so) khong co ban
-        rp = model_tu_the.predict(f0, conf=conf, verbose=False)[0]
-        dung = [b for b, k in zip(rp.boxes.xyxy.cpu().numpy().tolist(), rp.keypoints.data.cpu().numpy().tolist()) if dang_dung(k, b)]
-        nguoi = [p for p in nguoi if not any(iou(p, d) > 0.5 for d in dung)]
+    # 26/12: gop nguoi thay trong TAT CA cac khung dau (truoc day chi khung dau -> ai bi sot o khung do khong bao gio co ban).
+    # imgsz: co anh tim nguoi (notebook tu chon 640/1280). Giu nguoi thay o >= 40% so khung; dang DUNG o phan lon so khung thi bo.
+    # 2 khung trung nhau (>= 70% khung nho nam trong khung to: ca nguoi + nua tren) -> 1 ban, giu khung thay nhieu khung hon.
+    cum = []                                                  # [cac box, so khung dung]
+    for f in cac_khung:
+        r = model_nguoi.predict(f, classes=[0], conf=conf, imgsz=imgsz, verbose=False)[0]
+        hop = [tuple(b) for b in r.boxes.xyxy.cpu().numpy().astype(int).tolist()]
+        dung = []
+        if model_tu_the is not None:      # nguoi dang dung (di ngang qua, dung ben cua so) khong co ban
+            rp = model_tu_the.predict(f, conf=conf, imgsz=imgsz, verbose=False)[0]
+            dung = [b for b, k in zip(rp.boxes.xyxy.cpu().numpy().tolist(), rp.keypoints.data.cpu().numpy().tolist()) if dang_dung(k, b)]
+        da = set()
+        for b in hop:
+            k = max(((iou(c[0][-1], b), k) for k, c in enumerate(cum) if k not in da), default=(0, None))
+            k = k[1] if k[0] > 0.3 else None
+            if k is None:
+                cum.append([[b], 0]); k = len(cum) - 1
+            else:
+                cum[k][0].append(b)
+            da.add(k)
+            cum[k][1] += any(iou(b, d) > 0.5 for d in dung)
+    def trong(a, b):      # phan dien tich khung nho hon nam trong khung kia
+        w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+        return 0 if w <= 0 or h <= 0 else w * h / max(1, min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])))
+    nguoi = []
+    for boxes, n_dung in sorted(cum, key=lambda c: -len(c[0])):
+        if len(boxes) >= 0.4 * len(cac_khung) and n_dung <= len(boxes) / 2:
+            b = tuple(int(sorted(v)[len(v) // 2]) for v in zip(*boxes))      # box trung vi
+            if all(trong(b, q) < 0.7 for q in nguoi):
+                nguoi.append(b)
+    nguoi.sort(key=lambda p: (p[0], p[1]))
     ban_that, may = [], []                                    # ban_that: [box, so khung thay]
     for f in cac_khung:
         r = model_vat.predict(f, conf=0.2, verbose=False)[0]
