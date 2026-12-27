@@ -6,7 +6,7 @@
 
 ## Thử nhanh với video của bạn (khoảng 3–5 phút, không huấn luyện)
 
-Mở [PhatHienHanhVi_TestVideo.ipynb](https://colab.research.google.com/github/nguyenhanvincom-eng/PhatHienHanhVi-DeAn/blob/main/PhatHienHanhVi_TestVideo.ipynb) → **Runtime → Change runtime type → T4 GPU** → **Run all** → chọn video ở ô cuối.
+Mở [PhatHienHanhVi_TestVideo.ipynb](https://colab.research.google.com/github/nguyenhanvincom-eng/PhatHienHanhVi-DeAn/blob/main/PhatHienHanhVi_TestVideo.ipynb) → **Runtime → Change runtime type → T4 GPU** → **Run all** → chọn video ở ô cuối. Model đã huấn luyện (`model/phathienhanhvi.pt`) được tự tải về.
 
 ## Chạy toàn bộ đề án, có huấn luyện (khoảng 1,5–2 giờ, cần GPU)
 
@@ -45,7 +45,8 @@ Cảnh báo khi hành vi kéo dài quá `NGUONG_GIAY` (0 = chỉ phát hiện, 6
 ## Tệp trong kho
 
 - `PhatHienHanhVi_Final.ipynb` — **notebook chính để chạy**: 10 bước, mỗi bước có giải thích "Code làm gì và tại sao" và "Insight". Tải dữ liệu có sẵn, không tạo ảnh; huấn luyện nếu kho chưa có model.
-- `PhatHienHanhVi_TestVideo.ipynb` — thử nhanh: đưa video vào, nhận kết quả 3 hành vi (dùng model tự huấn luyện nếu kho dữ liệu có, chưa có thì dùng YOLO gốc).
+- `PhatHienHanhVi_TestVideo.ipynb` — thử nhanh: đưa video vào, nhận kết quả 3 hành vi (tự tải model đã huấn luyện `model/phathienhanhvi.pt` trong kho này).
+- `model/phathienhanhvi.pt` — model YOLO11s tìm điện thoại, huấn luyện bằng `PhatHienHanhVi_Final.ipynb` (27/12/2026).
 - `PhatHienHanhVi_Colab.ipynb` — notebook tạo dữ liệu (V3, bản cũ): tạo ảnh AI, gán nhãn tự động, huấn luyện rồi đẩy lên kho dữ liệu. Chỉ chủ kho dùng (cần token GitHub); ảnh AI hiện không còn dùng để huấn luyện.
 - `hanhvi.py` — logic 3 hành vi, chủ ghế, vẽ màn hình giám sát (dùng chung cho Colab và máy chạy camera).
 - `chay_camera.py` — chạy trực tiếp từ webcam/camera IP trên máy cấu hình yếu:
